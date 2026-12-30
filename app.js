@@ -19,6 +19,7 @@ const TIMEFRAMES = [
   { id: "2w",     label: "2 weeks",  days: 14 },
   { id: "1m",     label: "1 month",  days: 30 },
   { id: "3m",     label: "3 months", days: 90 },
+  { id: "month",  label: "By month" },
   { id: "season", label: "Season" },
   { id: "lastN",  label: "Last N" },
 ];
@@ -29,14 +30,19 @@ const METRICS = [
   { id: "index",  label: "Index", hint: "Avg scoring margin as % of the league's avg game total — comparable across sports" },
 ];
 
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"];
+
 /* ─── State ───────────────────────────────────────────────────────── */
 
 const DEFAULT_STATE = {
+  mode: "city",
   leagues: [...LEAGUE_KEYS],
   timeframe: "1w",
+  month: null,
   n: 10,
   metric: "winpct",
-  selected: ["carolinas", "atlanta"],
+  selected: { city: ["carolinas", "atlanta"], state: [] },
   custom: [],
 };
 
@@ -44,17 +50,24 @@ const state = loadState();
 const dataStore = {};     // league -> dataset {teams, games, updated, ...}
 const loadPromises = {};  // league -> Promise<dataset|null>
 let dataMeta = null;      // parsed data/index.json
+let mapData = null;       // parsed assets/us-map.json
+let mapSkeleton = false;  // whether the static svg layer is drawn
 let liveRefreshed = false;
 
 function loadState() {
   try {
     const saved = JSON.parse(localStorage.getItem("region-faceoff") || "null");
     if (saved && typeof saved === "object") {
+      // migrate pre-mode selections ({selected: [..]} -> {selected: {city: [..]}})
+      const sel = Array.isArray(saved.selected)
+        ? { city: saved.selected, state: [] }
+        : { city: saved.selected?.city ?? DEFAULT_STATE.selected.city, state: saved.selected?.state ?? [] };
       return {
         ...DEFAULT_STATE,
         ...saved,
+        mode: saved.mode === "state" ? "state" : "city",
         leagues: (saved.leagues || DEFAULT_STATE.leagues).filter((l) => LEAGUES[l]),
-        selected: Array.isArray(saved.selected) ? saved.selected : DEFAULT_STATE.selected,
+        selected: sel,
         custom: Array.isArray(saved.custom) ? saved.custom : [],
       };
     }
@@ -64,8 +77,10 @@ function loadState() {
 
 function saveState() {
   localStorage.setItem("region-faceoff", JSON.stringify({
+    mode: state.mode,
     leagues: [...state.leagues],
     timeframe: state.timeframe,
+    month: state.month,
     n: state.n,
     metric: state.metric,
     selected: state.selected,
@@ -73,12 +88,17 @@ function saveState() {
   }));
 }
 
+function selectedIds() { return state.selected[state.mode] ?? []; }
+function setSelected(ids) { state.selected[state.mode] = ids; saveState(); }
+
 /* ─── Data loading ───────────────────────────────────────────────── */
 
 async function loadIndex() {
-  try {
-    dataMeta = await (await fetch("data/index.json")).json();
-  } catch { dataMeta = null; }
+  try { dataMeta = await (await fetch("data/index.json")).json(); } catch { dataMeta = null; }
+}
+
+async function loadMap() {
+  try { mapData = await (await fetch("assets/us-map.json")).json(); } catch { mapData = null; }
 }
 
 function leagueDataset(key) {
@@ -145,27 +165,24 @@ function ymd(d) { return d.toISOString().slice(0, 10).replace(/-/g, ""); }
 async function liveRefresh() {
   const btn = document.getElementById("btn-refresh");
   if (btn) { btn.disabled = true; btn.textContent = "refreshing…"; }
-  let anyNew = 0, ok = 0;
+  let ok = 0;
 
   await Promise.all([...state.leagues].map(async (key) => {
     const ds = dataStore[key];
     if (!ds) return;
     try {
       const days = [];
-      for (let i = 0; i < 4; i++) {
-        const d = new Date(Date.now() - i * 86400000);
-        days.push(ymd(d));
-      }
+      for (let i = 0; i < 4; i++) days.push(ymd(new Date(Date.now() - i * 86400000)));
       const results = await Promise.all(days.map(async (day) => {
         const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${LEAGUES[key].path}/scoreboard?dates=${day}&limit=100`);
         if (!res.ok) throw new Error(res.status);
         return res.json();
       }));
-      let added = 0;
+      const ids = new Set(ds.games.map((g) => g.id));
       for (const payload of results) {
         for (const ev of payload?.events ?? []) {
           const g = parseLiveEvent(ev);
-          if (g && !ds.games.some((x) => x.id === g.id)) { ds.games.push(g); added++; }
+          if (g && !ids.has(g.id)) { ds.games.push(g); ids.add(g.id); }
         }
         for (const t of payload?.teams ?? []) {
           const team = t.team ?? t;
@@ -180,7 +197,7 @@ async function liveRefresh() {
         }
       }
       ds._teamGames = null; // reindex
-      anyNew += added; ok++;
+      ok++;
       ds.updated = new Date().toISOString();
     } catch (err) {
       console.warn(`live refresh failed for ${key}`, err);
@@ -190,14 +207,34 @@ async function liveRefresh() {
   if (btn) { btn.disabled = false; btn.textContent = "↻ refresh"; }
   liveRefreshed = ok > 0;
   renderFreshness();
-  render();
-  return anyNew;
+  renderAll();
 }
 
-/* ─── Stats engine ───────────────────────────────────────────────── */
+/* ─── Region definitions (mode-aware) ────────────────────────────── */
 
-function cutoffIso(days) {
-  return new Date(Date.now() - (days - 1) * 86400000).toISOString();
+function stateRegions() {
+  const byState = {};
+  for (const lg of state.leagues) {
+    const ds = dataStore[lg];
+    const stMap = window.TEAM_STATES[lg];
+    if (!ds || !stMap) continue;
+    for (const [, t] of Object.entries(ds.teams)) {
+      const st = stMap[t.abbr];
+      if (!st) continue;
+      (byState[st] ??= new Set()).add(`${lg}|${t.abbr}`);
+    }
+  }
+  return Object.entries(byState)
+    .map(([st, set]) => ({
+      id: `st:${st}`,
+      name: window.STATE_NAMES[st] ?? st,
+      teams: [...set].map((s) => s.split("|")),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function allRegions() {
+  return state.mode === "state" ? stateRegions() : [...window.PRESET_REGIONS, ...state.custom];
 }
 
 function resolveRegionTeams(region) {
@@ -212,30 +249,51 @@ function resolveRegionTeams(region) {
   return out;
 }
 
-/** Stats for one team inside the current window. */
+/* ─── Stats engine ───────────────────────────────────────────────── */
+
+function cutoffIso(days) {
+  return new Date(Date.now() - (days - 1) * 86400000).toISOString();
+}
+
+function gamesInWindow(ds, tf, n) {
+  if (tf === "lastN") return null; // handled per team
+  if (tf === "season") return ds.games;
+  if (tf === "month") return ds.games.filter((g) => g.d.slice(0, 7) === state.month);
+  const days = TIMEFRAMES.find((t) => t.id === tf).days;
+  const cut = cutoffIso(days);
+  return ds.games.filter((g) => g.ts >= cut);
+}
+
 function teamWindowStats(league, teamId, tf, n) {
   const ds = dataStore[league];
   if (!ds) return null;
   let games;
   if (tf === "lastN") {
     games = (teamGamesIndex(ds).get(teamId) ?? []).slice(0, n);
-  } else if (tf === "season") {
-    games = ds.games.filter((g) => g.h === teamId || g.a === teamId);
   } else {
-    const cut = cutoffIso(TIMEFRAMES.find((t) => t.id === tf).days);
-    games = ds.games.filter((g) => g.ts >= cut && (g.h === teamId || g.a === teamId));
+    const pool = gamesInWindow(ds, tf, n);
+    games = pool.filter((g) => g.h === teamId || g.a === teamId);
   }
   let w = 0, l = 0, d = 0, pf = 0, pa = 0;
   for (const g of games) {
-    const home = g.h === teamId;
-    const mine = home ? g.hs : g.as;
-    const theirs = home ? g.as : g.hs;
-    pf += mine; pa += theirs;
+    const mine = g.h === teamId ? g.hs : g.as;
+    pf += mine; pa += g.h === teamId ? g.as : g.hs;
     if (g.w === teamId) w++;
     else if (g.w === null || g.w === undefined) d++;
     else l++;
   }
   return { gp: games.length, w, l, d, pf, pa, games };
+}
+
+/** Streak from the team's most recent games in the window, e.g. "W4" or "L2". */
+function streakFor(league, teamId, stats) {
+  const games = [...stats.games].sort((a, b) => (a.ts < b.ts ? 1 : -1));
+  if (!games.length) return null;
+  const res = (g) => (g.w === teamId ? "W" : (g.w === null || g.w === undefined ? "D" : "L"));
+  const first = res(games[0]);
+  let count = 0;
+  for (const g of games) { if (res(g) === first) count++; else break; }
+  return { kind: first, count };
 }
 
 /** League-wide average total points per game inside the window (for the index metric). */
@@ -245,11 +303,8 @@ function leagueAvgTotal(league, tf, n) {
   let games;
   if (tf === "lastN") {
     games = ds.games.slice(-Math.max(200, n * LEAGUE_KEYS.length)); // recent sample
-  } else if (tf === "season") {
-    games = ds.games;
   } else {
-    const cut = cutoffIso(TIMEFRAMES.find((t) => t.id === tf).days);
-    games = ds.games.filter((g) => g.ts >= cut);
+    games = gamesInWindow(ds, tf, n);
   }
   if (!games.length) return null;
   return games.reduce((s, g) => s + g.hs + g.as, 0) / games.length;
@@ -283,7 +338,18 @@ function computeRegion(region, tf, n) {
   };
 }
 
-/* ─── Rendering ──────────────────────────────────────────────────── */
+function computeAll() {
+  const tf = state.timeframe, n = state.n;
+  const regions = allRegions().filter((r) => selectedIds().includes(r.id));
+  const computed = regions.map((r) => computeRegion(r, tf, n));
+  const ranked = computed
+    .filter((r) => r.gp > 0)
+    .sort((a, b) => (metricValue(b) ?? -Infinity) - (metricValue(a) ?? -Infinity));
+  const idle = computed.filter((r) => r.gp === 0);
+  return { ranked, idle };
+}
+
+/* ─── Formatting helpers ─────────────────────────────────────────── */
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -291,12 +357,6 @@ const el = (tag, cls, text) => {
   if (text !== undefined) e.textContent = text;
   return e;
 };
-
-function fmtDate(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
 
 function relTime(iso) {
   if (!iso) return "—";
@@ -308,102 +368,10 @@ function relTime(iso) {
   return `${Math.round(hrs / 24)}d ago`;
 }
 
-function renderFreshness() {
-  const dot = document.getElementById("freshness-dot");
-  const text = document.getElementById("freshness-text");
-  const snapshotTime = dataMeta?.generated;
-  if (liveRefreshed) {
-    dot.className = "dot live";
-    text.textContent = `live · snapshot ${relTime(snapshotTime)}`;
-  } else if (snapshotTime) {
-    dot.className = "dot ok";
-    text.textContent = `snapshot ${relTime(snapshotTime)}`;
-  } else {
-    dot.className = "dot err";
-    text.textContent = "snapshot unavailable";
-  }
-}
-
-function allRegions() {
-  return [...window.PRESET_REGIONS, ...state.custom];
-}
-
-function renderLeaguePills() {
-  const box = document.getElementById("league-pills");
-  box.innerHTML = "";
-  for (const [key, meta] of Object.entries(LEAGUES)) {
-    const b = el("button", "pill" + (state.leagues.includes(key) ? " on" : ""), meta.label);
-    b.type = "button";
-    b.onclick = () => {
-      if (state.leagues.includes(key)) {
-        if (state.leagues.length === 1) return; // keep at least one
-        state.leagues = state.leagues.filter((l) => l !== key);
-      } else {
-        state.leagues.push(key);
-        leagueDataset(key).then(render);
-      }
-      saveState(); renderAll();
-    };
-    box.appendChild(b);
-  }
-}
-
-function renderSegmented(containerId, items, activeId, onPick) {
-  const box = document.getElementById(containerId);
-  box.innerHTML = "";
-  for (const item of items) {
-    const b = el("button", "seg-btn" + (item.id === activeId ? " on" : ""), item.label);
-    b.type = "button";
-    b.onclick = () => onPick(item.id);
-    box.appendChild(b);
-  }
-}
-
-function renderControls() {
-  renderLeaguePills();
-  renderSegmented("timeframe-seg", TIMEFRAMES, state.timeframe, (id) => {
-    state.timeframe = id; saveState(); renderAll();
-  });
-  document.getElementById("n-stepper").classList.toggle("hidden", state.timeframe !== "lastN");
-  document.getElementById("n-value").textContent = state.n;
-  renderSegmented("metric-seg", METRICS, state.metric, (id) => {
-    state.metric = id; saveState(); renderAll();
-  });
-  document.getElementById("metric-hint").textContent = METRICS.find((m) => m.id === state.metric).hint;
-}
-
-function renderRegionChips() {
-  const box = document.getElementById("region-chips");
-  box.innerHTML = "";
-  for (const region of allRegions()) {
-    const on = state.selected.includes(region.id);
-    const chip = el("button", "region-chip" + (on ? " on" : ""));
-    chip.type = "button";
-    chip.appendChild(el("span", null, region.name));
-    const activeCount = resolveRegionTeams(region).length;
-    chip.appendChild(el("span", "cnt", `${activeCount}`));
-    chip.title = resolveRegionTeams(region).map((t) => t.team.name).join(", ");
-    chip.onclick = () => {
-      state.selected = on ? state.selected.filter((s) => s !== region.id) : [...state.selected, region.id];
-      saveState(); renderAll();
-    };
-    box.appendChild(chip);
-  }
-  // custom region delete buttons
-  for (const chip of box.querySelectorAll(".region-chip")) {
-    const region = allRegions().find((r) => r.name === chip.firstChild.textContent);
-    if (region && region.id.startsWith("c")) {
-      const del = el("button", "btn small danger", "✕");
-      del.type = "button";
-      del.onclick = (e) => {
-        e.stopPropagation();
-        state.custom = state.custom.filter((c) => c.id !== region.id);
-        state.selected = state.selected.filter((s) => s !== region.id);
-        saveState(); renderAll();
-      };
-      chip.appendChild(del);
-    }
-  }
+function fmtMonth(ym) {
+  if (!ym) return "";
+  const [y, m] = ym.split("-").map(Number);
+  return `${MONTH_NAMES[m - 1]} ${y}`;
 }
 
 function metricValue(r) {
@@ -422,11 +390,277 @@ function fmtMetric(r) {
 
 function fmtRecord(r) {
   let s = `${r.w}–${r.l}`;
-  if (r.d > 0) s += `–${r.d} OT`;
+  if (r.d > 0) s += `–${r.d}`;
   return s;
 }
 
-function renderRankings() {
+function windowLabel() {
+  if (state.timeframe === "lastN") return `last ${state.n} games`;
+  if (state.timeframe === "season") return "season to date";
+  if (state.timeframe === "month") return fmtMonth(state.month);
+  return TIMEFRAMES.find((t) => t.id === state.timeframe).label.toLowerCase();
+}
+
+/* ─── Rendering: top-level ───────────────────────────────────────── */
+
+function renderFreshness() {
+  const dot = document.getElementById("freshness-dot");
+  const text = document.getElementById("freshness-text");
+  const snapshotTime = dataMeta?.generated;
+  if (liveRefreshed) {
+    dot.className = "dot live";
+    text.textContent = `live · snapshot ${relTime(snapshotTime)}`;
+  } else if (snapshotTime) {
+    dot.className = "dot ok";
+    text.textContent = `snapshot ${relTime(snapshotTime)}`;
+  } else {
+    dot.className = "dot err";
+    text.textContent = "snapshot unavailable";
+  }
+}
+
+function renderSegmented(containerId, items, activeId, onPick) {
+  const box = document.getElementById(containerId);
+  box.innerHTML = "";
+  for (const item of items) {
+    const b = el("button", "seg-btn" + (item.id === activeId ? " on" : ""), item.label);
+    b.type = "button";
+    b.onclick = () => onPick(item.id);
+    box.appendChild(b);
+  }
+}
+
+function renderModeSeg() {
+  renderSegmented("mode-seg", [
+    { id: "city", label: "City / metro" },
+    { id: "state", label: "Whole state" },
+  ], state.mode, (id) => {
+    state.mode = id; saveState(); renderAll();
+  });
+}
+
+function renderLeaguePills() {
+  const box = document.getElementById("league-pills");
+  box.innerHTML = "";
+  for (const [key, meta] of Object.entries(LEAGUES)) {
+    const b = el("button", "pill" + (state.leagues.includes(key) ? " on" : ""), meta.label);
+    b.type = "button";
+    b.onclick = () => {
+      if (state.leagues.includes(key)) {
+        if (state.leagues.length === 1) return; // keep at least one
+        state.leagues = state.leagues.filter((l) => l !== key);
+      } else {
+        state.leagues.push(key);
+        leagueDataset(key).then(renderAll);
+      }
+      saveState(); renderAll();
+    };
+    box.appendChild(b);
+  }
+}
+
+function availableMonths() {
+  const set = new Set();
+  for (const lg of state.leagues) {
+    const ds = dataStore[lg];
+    if (!ds) continue;
+    for (const g of ds.games) set.add(g.d.slice(0, 7));
+  }
+  return [...set].sort().reverse();
+}
+
+function renderMonthSelect() {
+  const sel = document.getElementById("month-select");
+  sel.classList.toggle("hidden", state.timeframe !== "month");
+  if (state.timeframe !== "month") return;
+  const months = availableMonths();
+  if (!months.length) return;
+  if (!state.month || !months.includes(state.month)) state.month = months[0];
+  sel.innerHTML = "";
+  for (const m of months) {
+    const opt = document.createElement("option");
+    opt.value = m;
+    opt.textContent = fmtMonth(m);
+    if (m === state.month) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  sel.onchange = () => { state.month = sel.value; saveState(); renderAll(); };
+}
+
+function renderControls() {
+  renderModeSeg();
+  renderLeaguePills();
+  renderSegmented("timeframe-seg", TIMEFRAMES, state.timeframe, (id) => {
+    state.timeframe = id; saveState(); renderAll();
+  });
+  document.getElementById("n-stepper").classList.toggle("hidden", state.timeframe !== "lastN");
+  document.getElementById("n-value").textContent = state.n;
+  renderMonthSelect();
+  renderSegmented("metric-seg", METRICS, state.metric, (id) => {
+    state.metric = id; saveState(); renderAll();
+  });
+  document.getElementById("metric-hint").textContent = METRICS.find((m) => m.id === state.metric).hint;
+}
+
+function renderRegionChips() {
+  const box = document.getElementById("region-chips");
+  const isState = state.mode === "state";
+  box.innerHTML = "";
+
+  document.getElementById("regions-title").textContent = isState ? "States" : "Regions";
+  document.getElementById("regions-sub").textContent =
+    isState ? "Every franchise in the state, lumped together." : "Select two or more to compare.";
+  document.getElementById("regions-note").textContent =
+    isState ? "Switch to City / metro for finer-grained matchups." : "Missing a matchup? Build a custom region from any teams.";
+  document.getElementById("btn-custom").classList.toggle("hidden", isState);
+
+  const sel = selectedIds();
+  for (const region of allRegions()) {
+    const on = sel.includes(region.id);
+    const chip = el("button", "region-chip" + (on ? " on" : ""));
+    chip.type = "button";
+    chip.appendChild(el("span", null, region.name));
+    chip.appendChild(el("span", "cnt", `${resolveRegionTeams(region).length}`));
+    chip.onclick = () => {
+      setSelected(on ? sel.filter((s) => s !== region.id) : [...sel, region.id]);
+      renderAll();
+    };
+    box.appendChild(chip);
+  }
+
+  // custom-region delete buttons (city mode only)
+  if (!isState) {
+    for (const region of state.custom) {
+      const chip = [...box.children].find((c) => c.firstChild.textContent === region.name);
+      if (!chip) continue;
+      const del = el("button", "btn small danger", "✕");
+      del.type = "button";
+      del.onclick = (e) => {
+        e.stopPropagation();
+        state.custom = state.custom.filter((c) => c.id !== region.id);
+        setSelected(selectedIds().filter((s) => s !== region.id));
+        saveState(); renderAll();
+      };
+      chip.appendChild(del);
+    }
+  }
+}
+
+/* ─── Map ────────────────────────────────────────────────────────── */
+
+function buildMapSkeleton() {
+  const box = document.getElementById("map");
+  box.innerHTML = "";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${mapData.w} ${mapData.h}`);
+  svg.setAttribute("role", "img");
+  const statesG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  statesG.id = "map-states";
+  for (const [abbr, d] of Object.entries(mapData.states)) {
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", d);
+    p.dataset.abbr = abbr;
+    statesG.appendChild(p);
+  }
+  const dotsG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  dotsG.id = "map-dots";
+  svg.appendChild(statesG);
+  svg.appendChild(dotsG);
+  box.appendChild(svg);
+  mapSkeleton = true;
+}
+
+function renderMap({ ranked, idle }) {
+  const card = document.getElementById("map-card");
+  if (!mapData) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  document.getElementById("map-title").textContent = state.mode === "state" ? "Map — states" : "Map — cities & metros";
+  document.getElementById("map-legend").textContent = state.mode === "state"
+    ? "shaded states have franchises · dot size = metric value · click to toggle"
+    : "dot size = metric value · click a dot to toggle the region";
+
+  if (!mapSkeleton) buildMapSkeleton();
+
+  const byValue = new Map();
+  for (const r of ranked) byValue.set(r.region.id, r);
+  for (const r of idle) byValue.set(r.region.id, r);
+
+  const values = ranked.map(metricValue).filter((v) => v !== null && !Number.isNaN(v));
+  const maxV = state.metric === "winpct" ? 1 : Math.max(...values, 1);
+  const minV = Math.min(...values, 0);
+  const norm = (v) => (v === null || Number.isNaN(v)) ? 0 : Math.max(0, Math.min(1, 8 + 92 * ((v - minV) / ((maxV - minV) || 1))) / 100);
+
+  const sel = new Set(selectedIds());
+  const statesG = document.getElementById("map-states");
+  const dotsG = document.getElementById("map-dots");
+  const svgNS = "http://www.w3.org/2000/svg";
+
+  // state shading (state mode)
+  if (state.mode === "state") {
+    for (const p of statesG.children) {
+      const abbr = p.dataset.abbr;
+      const id = `st:${abbr}`;
+      p.classList.add("clickable");
+      p.classList.toggle("has-teams", byValue.has(id) || [...allRegions()].some((r) => r.id === id));
+      p.classList.toggle("selected", sel.has(id));
+      p.onclick = () => { toggleRegion(id); };
+    }
+  } else {
+    for (const p of statesG.children) {
+      p.classList.remove("clickable", "has-teams", "selected");
+      p.onclick = null;
+    }
+  }
+
+  // dots
+  dotsG.innerHTML = "";
+  const anchors = state.mode === "state" ? mapData.stateDots : mapData.dots;
+  for (const region of allRegions()) {
+    const pos = anchors[region.id];
+    if (!pos) continue; // e.g. custom regions have no anchor
+    const computed = byValue.get(region.id);
+    const v = computed ? metricValue(computed) : null;
+    const isSelected = sel.has(region.id);
+
+    const g = document.createElementNS(svgNS, "g");
+    g.setAttribute("class", "region-dot");
+
+    const halo = document.createElementNS(svgNS, "circle");
+    halo.setAttribute("cx", pos[0]); halo.setAttribute("cy", pos[1]);
+    halo.setAttribute("r", 11);
+    halo.setAttribute("fill", "transparent");
+    halo.style.pointerEvents = "all"; // easier click target
+
+    const dot = document.createElementNS(svgNS, "circle");
+    const r = computed && v !== null ? 4 + 7 * norm(v) : 4;
+    dot.setAttribute("cx", pos[0]); dot.setAttribute("cy", pos[1]);
+    dot.setAttribute("r", r.toFixed(1));
+    dot.setAttribute("fill", isSelected ? "var(--accent)" : "#a99877");
+    dot.setAttribute("stroke", isSelected ? "var(--accent-strong)" : "#fbf7ec");
+    dot.setAttribute("stroke-width", isSelected ? 1.6 : 1.2);
+
+    const title = document.createElementNS(svgNS, "title");
+    title.textContent = computed
+      ? `${region.name} — ${fmtMetric(computed)} (${fmtRecord(computed)}, ${computed.gp} GP in ${windowLabel()})`
+      : `${region.name} — no games in ${windowLabel()}`;
+
+    g.appendChild(halo);
+    g.appendChild(dot);
+    g.appendChild(title);
+    g.addEventListener("click", () => toggleRegion(region.id));
+    dotsG.appendChild(g);
+  }
+}
+
+function toggleRegion(id) {
+  const sel = selectedIds();
+  setSelected(sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]);
+  renderAll();
+}
+
+/* ─── Rankings ───────────────────────────────────────────────────── */
+
+function renderRankings({ ranked, idle }) {
   const box = document.getElementById("rankings");
   const emptyBox = document.getElementById("empty-state");
   const loadBox = document.getElementById("loading");
@@ -434,23 +668,13 @@ function renderRankings() {
   const title = document.getElementById("results-title");
   box.innerHTML = "";
 
-  const regions = allRegions().filter((r) => state.selected.includes(r.id));
-  const computed = regions.map((r) => computeRegion(r, state.timeframe, state.n));
-  const ranked = computed
-    .filter((r) => r.gp > 0)
-    .sort((a, b) => (metricValue(b) ?? -Infinity) - (metricValue(a) ?? -Infinity));
-  const idle = computed.filter((r) => r.gp === 0);
-
-  loadBox.classList.toggle("hidden", true);
+  loadBox.classList.add("hidden");
   emptyBox.classList.toggle("hidden", ranked.length + idle.length > 0);
 
-  const tf = TIMEFRAMES.find((t) => t.id === state.timeframe);
   title.textContent = state.metric === "winpct" ? "Win % ranking"
     : state.metric === "wins" ? "Total wins ranking" : "Performance index ranking";
-  const windowLabel = state.timeframe === "lastN" ? `last ${state.n} games`
-    : state.timeframe === "season" ? "season to date" : tf.label.toLowerCase();
   const teamCount = new Set(ranked.flatMap((r) => r.active.map((t) => t.league + t.id))).size;
-  meta.textContent = `${windowLabel} · ${ranked.length} region${ranked.length === 1 ? "" : "s"} · ${teamCount} teams`;
+  meta.textContent = `${windowLabel()} · ${ranked.length} region${ranked.length === 1 ? "" : "s"} · ${teamCount} team${teamCount === 1 ? "" : "s"}`;
 
   if (!ranked.length) return;
 
@@ -460,7 +684,7 @@ function renderRankings() {
 
   for (let i = 0; i < ranked.length; i++) {
     const r = ranked[i];
-    const card = el("div", "rank-card");
+    const card = el("div", "rank-card" + (i === 0 ? " leader" : ""));
 
     const main = el("div", "rank-main");
     main.appendChild(el("div", "rank-num", String(i + 1)));
@@ -506,10 +730,15 @@ function renderRankings() {
       }
       row.appendChild(el("span", "league-tag", LEAGUES[t.league].label));
       row.appendChild(el("span", "team-name", t.team?.name ?? t.id));
+      if (t.stats && t.stats.gp > 0) {
+        const streak = streakFor(t.league, t.id, t.stats);
+        if (streak && streak.count > 1) {
+          row.appendChild(el("span", `streak ${streak.kind.toLowerCase()}`, `${streak.kind}${streak.count}`));
+        }
+      }
       const stats = el("span", "team-stats");
       if (t.stats && t.stats.gp > 0) {
         const wpct = ((t.stats.w + 0.5 * t.stats.d) / t.stats.gp) * 100;
-        stats.innerHTML = "";
         stats.append(
           el("b", null, `${t.stats.w}–${t.stats.l}${t.stats.d ? `–${t.stats.d}` : ""}`),
           document.createTextNode(` · ${wpct.toFixed(0)}% · ${t.stats.gp} GP`)
@@ -537,15 +766,15 @@ function renderRankings() {
 
 function renderAll() {
   renderControls();
+  const computed = computeAll();
+  renderMap(computed);
   renderRegionChips();
-  renderRankings();
+  renderRankings(computed);
 }
 
 /* ─── Custom region modal ────────────────────────────────────────── */
 
-const modal = {
-  picked: new Set(), // "league|abbr"
-};
+const modal = { picked: new Set() }; // "league|abbr"
 
 function openModal() {
   modal.picked = new Set();
@@ -558,9 +787,7 @@ function openModal() {
   document.getElementById("custom-name").focus();
 }
 
-function closeModal() {
-  document.getElementById("modal").classList.add("hidden");
-}
+function closeModal() { document.getElementById("modal").classList.add("hidden"); }
 
 function renderPicker() {
   const box = document.getElementById("team-picker");
@@ -604,13 +831,18 @@ function saveCustom() {
   const teams = [...modal.picked].map((k) => k.split("|"));
   const id = `c${Date.now()}`;
   state.custom.push({ id, name, teams });
-  state.selected.push(id);
-  saveState(); closeModal(); renderAll();
+  setSelected([...selectedIds(), id]);
+  closeModal(); renderAll();
 }
 
 /* ─── Boot ───────────────────────────────────────────────────────── */
 
 function wireUi() {
+  document.getElementById("btn-all").onclick = () => {
+    setSelected(allRegions().map((r) => r.id));
+    renderAll();
+  };
+  document.getElementById("btn-clear").onclick = () => { setSelected([]); renderAll(); };
   document.getElementById("btn-custom").onclick = openModal;
   document.getElementById("modal-close").onclick = closeModal;
   document.getElementById("modal").addEventListener("click", (e) => {
@@ -626,25 +858,24 @@ function wireUi() {
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
 
-  // refresh button lives in the topbar (injected if missing)
+  // refresh button lives in the topbar
   if (!document.getElementById("btn-refresh")) {
-    const f = document.getElementById("freshness");
     const btn = el("button", "btn small", "↻ refresh");
     btn.id = "btn-refresh";
     btn.title = "Fetch the latest scores from ESPN right now";
     btn.onclick = liveRefresh;
-    f.parentElement.appendChild(btn);
+    document.querySelector(".freshness-wrap").appendChild(btn);
   }
 }
 
 async function boot() {
   wireUi();
   renderAll();
-  await loadIndex();
+  await Promise.all([loadIndex(), loadMap()]);
   await loadActiveLeagues();
   renderFreshness();
   renderAll();
-  // try a silent live refresh shortly after first paint
+  // silent live refresh shortly after first paint
   setTimeout(() => { liveRefresh().catch(() => {}); }, 400);
 }
 

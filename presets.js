@@ -1,6 +1,5 @@
-// Curated preset regions — keyed by [league, team abbreviation].
-// Teams that don't exist in the current data (e.g. future expansion clubs)
-// are silently ignored by the app.
+// Curated preset regions (city mode) — keyed by [league, team abbreviation].
+// Teams that don't exist in the current data are silently ignored by the app.
 window.PRESET_REGIONS = [
   { id: "atlanta",        name: "Atlanta",              teams: [["nfl","ATL"],["nba","ATL"],["mlb","ATL"],["wnba","ATL"],["mls","ATL"]] },
   { id: "carolinas",      name: "The Carolinas",        teams: [["nfl","CAR"],["nba","CHA"],["nhl","CAR"],["mls","CLT"]] },
@@ -43,3 +42,26 @@ window.PRESET_REGIONS = [
   { id: "vancouver",      name: "Vancouver",            teams: [["nhl","VAN"],["mls","VAN"]] },
   { id: "montreal",       name: "Montréal",             teams: [["nhl","MTL"],["mls","MTL"]] },
 ];
+
+// Team home state/province (USPS abbr), used for state grouping mode.
+window.TEAM_STATES = {
+  nfl:  { ARI:"AZ", ATL:"GA", BAL:"MD", BUF:"NY", CAR:"NC", CHI:"IL", CIN:"OH", CLE:"OH", DAL:"TX", DEN:"CO", DET:"MI", GB:"WI", HOU:"TX", IND:"IN", JAX:"FL", KC:"MO", LV:"NV", LAC:"CA", LAR:"CA", MIA:"FL", MIN:"MN", NE:"MA", NO:"LA", NYG:"NY", NYJ:"NY", PHI:"PA", PIT:"PA", SF:"CA", SEA:"WA", TB:"FL", TEN:"TN", WSH:"DC" },
+  nba:  { ATL:"GA", BOS:"MA", NO:"LA", CHI:"IL", CLE:"OH", DAL:"TX", DEN:"CO", DET:"MI", GS:"CA", HOU:"TX", IND:"IN", LAC:"CA", LAL:"CA", MIA:"FL", MIL:"WI", MIN:"MN", BKN:"NY", NY:"NY", ORL:"FL", PHI:"PA", PHX:"AZ", POR:"OR", SAC:"CA", SA:"TX", OKC:"OK", UTAH:"UT", WSH:"DC", TOR:"ON", MEM:"TN", CHA:"NC" },
+  nhl:  { BOS:"MA", BUF:"NY", CGY:"AB", CHI:"IL", DET:"MI", EDM:"AB", CAR:"NC", LA:"CA", DAL:"TX", MTL:"QC", NJ:"NJ", NYI:"NY", NYR:"NY", OTT:"ON", PHI:"PA", PIT:"PA", COL:"CO", SJ:"CA", STL:"MO", TB:"FL", TOR:"ON", VAN:"BC", WSH:"DC", ANA:"CA", FLA:"FL", NSH:"TN", WPG:"MB", CBJ:"OH", MIN:"MN", VGK:"NV", SEA:"WA", UTAH:"UT" },
+  mlb:  { BAL:"MD", BOS:"MA", LAA:"CA", CHW:"IL", CLE:"OH", DET:"MI", KC:"MO", MIL:"WI", MIN:"MN", NYY:"NY", ATH:"CA", SEA:"WA", TEX:"TX", TOR:"ON", ATL:"GA", CHC:"IL", CIN:"OH", HOU:"TX", LAD:"CA", WSH:"DC", NYM:"NY", PHI:"PA", PIT:"PA", STL:"MO", SD:"CA", SF:"CA", COL:"CO", MIA:"FL", ARI:"AZ", TB:"FL" },
+  mls:  { ATL:"GA", ATX:"TX", MTL:"QC", CLT:"NC", CHI:"IL", COL:"CO", CLB:"OH", DC:"DC", CIN:"OH", DAL:"TX", HOU:"TX", MIA:"FL", LA:"CA", LAFC:"CA", MIN:"MN", NSH:"TN", NE:"MA", NYC:"NY", ORL:"FL", PHI:"PA", POR:"OR", RSL:"UT", RBNY:"NJ", SD:"CA", SJ:"CA", SEA:"WA", SKC:"MO", STL:"MO", TOR:"ON", VAN:"BC" },
+  wnba: { ATL:"GA", CHI:"IL", DAL:"TX", GS:"CA", HOU:"TX", IND:"IN", LV:"NV", LA:"CA", MIN:"MN", NY:"NY", PHX:"AZ", POR:"OR", SEA:"WA", TOR:"ON", WSH:"DC" },
+};
+
+window.STATE_NAMES = {
+  AL:"Alabama", AZ:"Arizona", AR:"Arkansas", CA:"California", CO:"Colorado", CT:"Connecticut",
+  DC:"Washington, D.C.", FL:"Florida", GA:"Georgia", ID:"Idaho", IL:"Illinois", IN:"Indiana",
+  IA:"Iowa", KS:"Kansas", KY:"Kentucky", LA:"Louisiana", ME:"Maine", MD:"Maryland", MA:"Massachusetts",
+  MI:"Michigan", MN:"Minnesota", MS:"Mississippi", MO:"Missouri", MT:"Montana", NE:"Nebraska",
+  NV:"Nevada", NH:"New Hampshire", NJ:"New Jersey", NM:"New Mexico", NY:"New York", NC:"North Carolina",
+  ND:"North Dakota", OH:"Ohio", OK:"Oklahoma", OR:"Oregon", PA:"Pennsylvania", RI:"Rhode Island",
+  SC:"South Carolina", SD:"South Dakota", TN:"Tennessee", TX:"Texas", UT:"Utah", VT:"Vermont",
+  VA:"Virginia", WA:"Washington", WV:"West Virginia", WI:"Wisconsin", WY:"Wyoming",
+  // Canadian provinces with franchises
+  AB:"Alberta", BC:"British Columbia", MB:"Manitoba", ON:"Ontario", QC:"Québec",
+};

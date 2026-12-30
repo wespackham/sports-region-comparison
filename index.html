@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Sports Region Comparison — which city's teams are actually winning?</title>
+<title>Region Faceoff — which city's teams are actually winning?</title>
 <meta name="description" content="Compare pro sports regions — cities, metros and states — across the NFL, NBA, NHL, MLB, MLS and WNBA over any time frame.">
 <link rel="preconnect" href="https://a.espncdn.com">
 <link rel="stylesheet" href="styles.css">
@@ -20,9 +20,11 @@
         <p class="tagline">Which city's teams are actually winning?</p>
       </div>
     </div>
-    <div class="freshness" id="freshness" title="When the committed data snapshot was built">
-      <span class="dot" id="freshness-dot"></span>
-      <span id="freshness-text">loading data…</span>
+    <div class="freshness-wrap">
+      <div class="freshness" id="freshness" title="When the committed data snapshot was built">
+        <span class="dot" id="freshness-dot"></span>
+        <span id="freshness-text">loading data…</span>
+      </div>
     </div>
   </div>
 </header>
@@ -32,12 +34,17 @@
   <!-- Controls -->
   <section class="controls" aria-label="Filters">
     <div class="control-row">
+      <span class="control-label">Group by</span>
+      <div class="segmented" id="mode-seg" role="group" aria-label="Grouping mode"></div>
+    </div>
+    <div class="control-row">
       <span class="control-label">Leagues</span>
       <div class="pills" id="league-pills" role="group" aria-label="League toggles"></div>
     </div>
     <div class="control-row">
       <span class="control-label">Timeframe</span>
       <div class="segmented" id="timeframe-seg" role="group" aria-label="Timeframe"></div>
+      <select id="month-select" class="select hidden" aria-label="Month"></select>
       <div class="n-stepper hidden" id="n-stepper">
         <button type="button" data-n="-1" aria-label="Fewer games">−</button>
         <span id="n-value">10</span><span class="n-unit">games</span>
@@ -51,16 +58,29 @@
     </div>
   </section>
 
+  <!-- Map -->
+  <section class="map-card" id="map-card" aria-label="Map">
+    <div class="map-head">
+      <h2 id="map-title">Map</h2>
+      <span class="map-legend" id="map-legend">dot size = metric value · click a dot to toggle the region</span>
+    </div>
+    <div class="map-box" id="map"></div>
+  </section>
+
   <div class="layout">
     <!-- Region picker -->
     <aside class="regions-panel" aria-label="Regions">
       <div class="panel-head">
-        <h2>Regions</h2>
-        <button class="btn small" id="btn-custom" type="button">＋ Build custom</button>
+        <h2 id="regions-title">Regions</h2>
+        <div class="panel-actions">
+          <button class="btn small" id="btn-all" type="button" title="Select every region">All</button>
+          <button class="btn small" id="btn-clear" type="button" title="Clear selection">Clear</button>
+          <button class="btn small" id="btn-custom" type="button" title="Build a region from any teams">＋ Custom</button>
+        </div>
       </div>
-      <p class="panel-sub">Select two or more to compare.</p>
+      <p class="panel-sub" id="regions-sub">Select two or more to compare.</p>
       <div class="region-chips" id="region-chips"></div>
-      <p class="panel-note">Missing a matchup? Build a custom region from any teams.</p>
+      <p class="panel-note" id="regions-note">Missing a matchup? Build a custom region from any teams.</p>
     </aside>
 
     <!-- Results -->
@@ -71,11 +91,9 @@
       </div>
       <div id="rankings" class="rankings"></div>
       <div id="empty-state" class="empty hidden">
-        <p>Select at least one region on the left to see how it stacks up.</p>
+        <p>Select at least one region to see how it stacks up.</p>
       </div>
-      <div id="loading" class="empty">
-        <p>Loading data…</p>
-      </div>
+      <div id="loading" class="empty"><p>Loading data…</p></div>
     </section>
   </div>
 
