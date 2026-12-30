@@ -35,7 +35,8 @@ const ATLAS_URL = 'https://cdn.jsdelivr.net/npm/us-atlas@3/states-10m.json';
 // Region anchors (region id -> [lat, lng]) — keep in sync with presets.js
 const ANCHORS = {
   "atlanta": [33.75, -84.39],
-  "carolinas": [35.23, -80.84],
+  "charlotte": [35.23, -80.84],
+  "raleigh": [35.78, -78.64],
   "dallas": [32.78, -96.80],
   "houston": [29.76, -95.37],
   "boston": [42.36, -71.06],

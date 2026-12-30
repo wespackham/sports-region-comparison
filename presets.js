@@ -2,7 +2,8 @@
 // Teams that don't exist in the current data are silently ignored by the app.
 window.PRESET_REGIONS = [
   { id: "atlanta",        name: "Atlanta",              teams: [["nfl","ATL"],["nba","ATL"],["mlb","ATL"],["wnba","ATL"],["mls","ATL"]] },
-  { id: "carolinas",      name: "The Carolinas",        teams: [["nfl","CAR"],["nba","CHA"],["nhl","CAR"],["mls","CLT"]] },
+  { id: "charlotte",      name: "Charlotte",            teams: [["nfl","CAR"],["nba","CHA"],["mls","CLT"]] },
+  { id: "raleigh",        name: "Raleigh",              teams: [["nhl","CAR"]] },
   { id: "dallas",         name: "Dallas–Fort Worth",    teams: [["nfl","DAL"],["nba","DAL"],["nhl","DAL"],["wnba","DAL"],["mlb","TEX"],["mls","DAL"]] },
   { id: "houston",        name: "Houston",              teams: [["nfl","HOU"],["nba","HOU"],["mlb","HOU"],["mls","HOU"],["wnba","HOU"]] },
   { id: "boston",         name: "Boston",               teams: [["nfl","NE"],["nba","BOS"],["mlb","BOS"],["nhl","BOS"],["mls","NE"]] },

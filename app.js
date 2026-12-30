@@ -27,8 +27,13 @@ const TIMEFRAMES = [
 const METRICS = [
   { id: "winpct", label: "Win %", hint: "Win % — draws count as half a win, weighted by games played" },
   { id: "wins",   label: "Wins",  hint: "Total wins across every team in the region" },
+  { id: "wwins",  label: "Weighted", hint: "Weighted wins — scaled by season length, so an NFL win (of 17) counts ~4.8× an NBA win (of 82) and ~2× an MLB win (of 162)" },
   { id: "index",  label: "Index", hint: "Avg scoring margin as % of the league's avg game total — comparable across sports" },
 ];
+
+/* Regular-season length per league — the scarcity factor for weighted wins */
+const SEASON_GAMES = { nfl: 17, nba: 82, nhl: 82, mlb: 162, mls: 34, wnba: 44 };
+const WINS_REF = 82; // an NBA/NHL win is the baseline unit (weight 1.0)
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December"];
@@ -68,7 +73,7 @@ const DEFAULT_STATE = {
   month: null,
   n: 10,
   metric: "winpct",
-  selected: { city: ["carolinas", "atlanta"], state: [] },
+  selected: { city: ["atlanta", "charlotte"], state: [] },
   custom: [],
 };
 
@@ -339,11 +344,12 @@ function computeRegion(region, tf, n) {
   if (!active.length) {
     return { region, teams, active: [], gp: 0, w: 0, l: 0, d: 0, winpct: null, wins: 0, index: null, color: null };
   }
-  let gp = 0, w = 0, l = 0, d = 0, margin = 0;
+  let gp = 0, w = 0, l = 0, d = 0, margin = 0, wwins = 0;
   const avgCache = {};
   for (const t of active) {
     const s = t.stats;
     gp += s.gp; w += s.w; l += s.l; d += s.d;
+    wwins += s.w * (WINS_REF / (SEASON_GAMES[t.league] ?? WINS_REF));
     if (s.games.length) {
       if (!avgCache[t.league]) avgCache[t.league] = leagueAvgTotal(t.league, tf, n) || 1;
       for (const g of s.games) {
@@ -357,6 +363,7 @@ function computeRegion(region, tf, n) {
     region, teams, active, gp, w, l, d,
     winpct: (w + 0.5 * d) / gp,
     wins: w,
+    wwins,
     index: (margin / gp) * 100,
     color: null,
   };
@@ -365,6 +372,7 @@ function computeRegion(region, tf, n) {
 function metricValue(r) {
   if (state.metric === "winpct") return r.winpct;
   if (state.metric === "wins") return r.wins;
+  if (state.metric === "wwins") return r.wwins;
   return r.index;
 }
 
@@ -390,7 +398,7 @@ function computeAll() {
       const v = metricValue(r);
       if (v === null || Number.isNaN(v)) { r.color = "#d8cdb2"; continue; }
       if (state.metric === "winpct") r.color = scaleColor(SEQ_STOPS, v);
-      else if (state.metric === "wins") r.color = scaleColor(SEQ_STOPS, v / Math.max(...vals, 1));
+      else if (state.metric === "wins" || state.metric === "wwins") r.color = scaleColor(SEQ_STOPS, v / Math.max(...vals, 1));
       else r.color = scaleColor(DIV_STOPS, (v + maxAbs) / (2 * maxAbs));
     }
     for (const r of idle) r.color = "#d8cdb2";
@@ -428,6 +436,7 @@ function fmtMetric(r) {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   if (state.metric === "winpct") return `${(v * 100).toFixed(1)}%`;
   if (state.metric === "wins") return String(v);
+  if (state.metric === "wwins") return v.toFixed(1);
   return `${v >= 0 ? "+" : ""}${v.toFixed(1)}`;
 }
 
@@ -447,6 +456,7 @@ function windowLabel() {
 function fmtAxis(v) {
   if (state.metric === "winpct") return `${Math.round(v * 100)}%`;
   if (state.metric === "wins") return String(Math.round(v));
+  if (state.metric === "wwins") return String(Math.round(v));
   return `${v >= 0 ? "+" : ""}${v.toFixed(0)}`;
 }
 
@@ -850,7 +860,8 @@ function renderRankings({ ranked, idle }) {
   emptyBox.classList.toggle("hidden", ranked.length + idle.length > 0);
 
   title.textContent = state.metric === "winpct" ? "Win % ranking"
-    : state.metric === "wins" ? "Total wins ranking" : "Performance index ranking";
+    : state.metric === "wins" ? "Total wins ranking"
+    : state.metric === "wwins" ? "Weighted wins ranking" : "Performance index ranking";
   const teamCount = new Set(ranked.flatMap((r) => r.active.map((t) => t.league + t.id))).size;
   meta.textContent = `${windowLabel()} · ${ranked.length} region${ranked.length === 1 ? "" : "s"} · ${teamCount} team${teamCount === 1 ? "" : "s"}`;
 
