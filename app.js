@@ -617,6 +617,7 @@ function buildMapSkeleton() {
   for (const [abbr, d] of Object.entries(mapData.states)) {
     const p = document.createElementNS(svgNS, "path");
     p.setAttribute("d", d);
+    p.setAttribute("class", "state"); // CSS styles key off this
     p.dataset.abbr = abbr;
     statesG.appendChild(p);
   }
@@ -828,6 +829,10 @@ function renderMap({ ranked, idle }) {
   /* dots + team-logo clusters */
   dotsG.innerHTML = "";
   labelsG.innerHTML = "";
+  // With many regions selected, logo clusters + labels turn to mush — fall back
+  // to clean metric-colored dots; the logos and details live in the hover popup.
+  const selectedAnchored = regions.filter((r) => sel.has(r.id) && mapData.dots[r.id]).length;
+  const dense = selectedAnchored > 6;
   for (const region of regions) {
     const pos = mapData.dots[region.id];
     if (!pos) continue;
@@ -857,7 +862,7 @@ function renderMap({ ranked, idle }) {
       continue;
     }
 
-    // selected: metric dot, team-logo cluster, name label, hover popup
+    // selected: metric dot, rank color, optional logo cluster + label, hover popup
     const color = computed.color ?? "#b3a68a";
     const g = document.createElementNS(svgNS, "g");
     g.setAttribute("class", "region-dot");
@@ -886,11 +891,11 @@ function renderMap({ ranked, idle }) {
     attachPopup(g, region.id);
     g.addEventListener("click", () => toggleRegion(region.id));
 
-    // team-logo cluster hovering above the dot
+    // team-logo cluster hovering above the dot (skipped when the map is dense)
     const teams = computed.teams;
     const n = teams.filter((t) => t.team?.logo).length;
     let labelY = pos[1] - r - 10;
-    if (n > 0) {
+    if (n > 0 && !dense) {
       const s = n <= 3 ? 17 : n <= 6 ? 14 : 12;
       const gap = s + 2;
       const perRow = Math.min(6, n);
@@ -918,13 +923,15 @@ function renderMap({ ranked, idle }) {
       labelY = clusterTop - 7;
     }
 
-    const label = document.createElementNS(svgNS, "text");
-    label.setAttribute("x", pos[0]);
-    label.setAttribute("y", labelY.toFixed(1));
-    label.setAttribute("text-anchor", "middle");
-    label.setAttribute("class", "map-label");
-    label.textContent = region.name;
-    g.appendChild(label);
+    if (!dense) {
+      const label = document.createElementNS(svgNS, "text");
+      label.setAttribute("x", pos[0]);
+      label.setAttribute("y", labelY.toFixed(1));
+      label.setAttribute("text-anchor", "middle");
+      label.setAttribute("class", "map-label");
+      label.textContent = region.name;
+      g.appendChild(label);
+    }
 
     dotsG.appendChild(g);
     const entry = mapEls.get(region.id) ?? { cells: [], dots: [], states: [] };
