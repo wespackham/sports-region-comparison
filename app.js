@@ -39,16 +39,8 @@ const WINS_REF = 82; // an NBA/NHL win is the baseline unit (weight 1.0)
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December"];
 
-/* Distinct palette for region territories (city mode) */
-const REGION_COLORS = [
-  "#b07d26", "#2e8b8b", "#a83a4e", "#5a7d2a", "#7a4fa0", "#3b6ea5",
-  "#c05f33", "#5c6f7d", "#9a4f86", "#2f6b4f", "#8c4a2f", "#34495e",
-];
-const colorFor = (i) => REGION_COLORS[i % REGION_COLORS.length];
-
-/* color scales for the state-mode choropleth */
-const SEQ_STOPS = ["#f6efdd", "#dcb35c", "#8f6415"];       // light tan → gold → deep bronze
-const DIV_STOPS = ["#b04a3a", "#f6efdd", "#3e7d3a"];       // red → parchment → green
+/* Blue → red rank key: best region = blue, worst = red (user-facing legend) */
+const BLUE_RED = ["#2563eb", "#e8e0cb", "#c0392b"];
 
 function hex2rgb(h) {
   const n = parseInt(h.slice(1), 16);
@@ -86,6 +78,7 @@ let mapData = null;       // parsed assets/us-map.json
 let mapSkeleton = false;  // whether the static svg layer is drawn
 let liveRefreshed = false;
 const mapEls = new Map(); // region id -> {cells:[], dots:[], states:[]}
+let lastComputed = null;  // latest {ranked, idle} for hover popups
 
 function loadState() {
   try {
@@ -395,24 +388,13 @@ function computeAll() {
     .sort((a, b) => (metricValue(b) ?? -Infinity) - (metricValue(a) ?? -Infinity));
   const idle = computed.filter((r) => r.gp === 0);
 
-  // assign map/card colors
-  if (state.mode === "city") {
-    ranked.forEach((r, i) => { r.color = colorFor(i); });
-    idle.forEach((r) => { r.color = "#a99877"; });
-  } else {
-    // state mode: color by choropleth value
-    const withVals = [...ranked];
-    const vals = ranked.map(metricValue).filter((v) => v !== null && !Number.isNaN(v));
-    let maxAbs = Math.max(...vals.map(Math.abs), 0.0001);
-    for (const r of ranked) {
-      const v = metricValue(r);
-      if (v === null || Number.isNaN(v)) { r.color = "#d8cdb2"; continue; }
-      if (isPctMetric()) r.color = scaleColor(SEQ_STOPS, v);
-      else if (state.metric === "wins" || state.metric === "wwins") r.color = scaleColor(SEQ_STOPS, v / Math.max(...vals, 1));
-      else r.color = scaleColor(DIV_STOPS, (v + maxAbs) / (2 * maxAbs));
-    }
-    for (const r of idle) r.color = "#d8cdb2";
-  }
+  // rank-keyed color: best (rank 1) = blue, worst = red, middle shades between
+  const nr = ranked.length;
+  ranked.forEach((r, i) => {
+    const t = nr > 1 ? i / (nr - 1) : 0;
+    r.color = scaleColor(BLUE_RED, t);
+  });
+  idle.forEach((r) => { r.color = "#b3a68a"; });
   return { ranked, idle };
 }
 
@@ -461,13 +443,6 @@ function windowLabel() {
   if (state.timeframe === "season") return "season to date";
   if (state.timeframe === "month") return fmtMonth(state.month);
   return TIMEFRAMES.find((t) => t.id === state.timeframe).label.toLowerCase();
-}
-
-function fmtAxis(v) {
-  if (isPctMetric()) return `${Math.round(v * 100)}%`;
-  if (state.metric === "wins") return String(Math.round(v));
-  if (state.metric === "wwins") return String(Math.round(v));
-  return `${v >= 0 ? "+" : ""}${v.toFixed(0)}`;
 }
 
 /* ─── Rendering: top-level ───────────────────────────────────────── */
@@ -669,16 +644,97 @@ function setMapHighlight(id, on) {
   if (card) card.classList.toggle("hlh", on);
 }
 
+/* ─── Map hover popup ─────────────────────────────────────────────── */
+
+let popupEl = null;
+
+function ensurePopup() {
+  if (popupEl) return popupEl;
+  popupEl = el("div", "map-popup");
+  document.getElementById("map").appendChild(popupEl);
+  return popupEl;
+}
+
+function showPopup(regionId, ev) {
+  const region = allRegions().find((r) => r.id === regionId);
+  if (!region) return;
+  const computed = lastComputed?.ranked.concat(lastComputed?.idle ?? [])
+    .find((r) => r.region.id === regionId);
+  const box = ensurePopup();
+  box.innerHTML = "";
+  box.appendChild(el("h4", null, region.name));
+  if (computed) {
+    box.appendChild(el("div", "mp-metric", fmtMetric(computed)));
+    box.appendChild(el("div", "mp-sub", `${METRICS.find((m) => m.id === state.metric).label} · ${fmtRecord(computed)} · ${computed.gp} GP · ${windowLabel()}`));
+    for (const t of [...computed.teams].sort((a, b) => (b.stats?.gp ?? 0) - (a.stats?.gp ?? 0))) {
+      const row = el("div", "mp-row");
+      if (t.team?.logo) {
+        const img = document.createElement("img");
+        img.src = t.team.logo; img.alt = ""; img.loading = "lazy";
+        row.appendChild(img);
+      }
+      row.appendChild(el("span", "mp-lg", LEAGUES[t.league].label));
+      row.appendChild(el("span", "mp-name", t.team?.short ?? t.team?.name ?? t.id));
+      if (t.stats && t.stats.gp > 0) {
+        const wpct = Math.round(((t.stats.w + 0.5 * t.stats.d) / t.stats.gp) * 100);
+        row.appendChild(el("span", "mp-rec", `${t.stats.w}–${t.stats.l}${t.stats.d ? `–${t.stats.d}` : ""} · ${wpct}%`));
+      } else {
+        row.appendChild(el("span", "mp-rec dim", "no games"));
+      }
+      box.appendChild(row);
+    }
+  } else {
+    box.appendChild(el("div", "mp-sub", "Not in the comparison yet — click to add."));
+  }
+  box.classList.add("show");
+  movePopup(ev);
+}
+
+function movePopup(ev) {
+  if (!popupEl || !popupEl.classList.contains("show")) return;
+  const boxRect = document.getElementById("map").getBoundingClientRect();
+  const w = popupEl.offsetWidth, h = popupEl.offsetHeight;
+  let x = ev.clientX - boxRect.left + 16;
+  let y = ev.clientY - boxRect.top + 16;
+  if (x + w > boxRect.width - 8) x = ev.clientX - boxRect.left - w - 16;
+  if (y + h > boxRect.height - 8) y = ev.clientY - boxRect.top - h - 16;
+  popupEl.style.left = `${Math.max(8, x)}px`;
+  popupEl.style.top = `${Math.max(8, y)}px`;
+}
+
+function hidePopup() { if (popupEl) popupEl.classList.remove("show"); }
+
+function attachPopup(elm, regionId) {
+  elm.addEventListener("mouseenter", (e) => showPopup(regionId, e));
+  elm.addEventListener("mousemove", movePopup);
+  elm.addEventListener("mouseleave", hidePopup);
+}
+
+/* Blue→red key shared by both map modes */
+function renderBlueRedLegend(ranked) {
+  const legend = document.getElementById("map-legend");
+  if (!ranked.length) { legend.classList.add("hidden"); return; }
+  legend.classList.remove("hidden");
+  legend.innerHTML = "";
+  const grad = el("div", "grad");
+  grad.style.background = `linear-gradient(90deg, ${BLUE_RED[0]}, ${BLUE_RED[1]}, ${BLUE_RED[2]})`;
+  legend.append(
+    el("span", "leg-best", `best · ${fmtMetric(ranked[0])}`),
+    grad,
+    el("span", null, `${fmtMetric(ranked[ranked.length - 1])} · worst`)
+  );
+}
+
 function renderMap({ ranked, idle }) {
   const card = document.getElementById("map-card");
   if (!mapData) { card.classList.add("hidden"); return; }
   card.classList.remove("hidden");
   document.getElementById("map-title").textContent = state.mode === "state"
-    ? "Map — state choropleth"
-    : "Map — region territories";
+    ? "Map — states, best to worst"
+    : "Map — region territories, best to worst";
   document.getElementById("map-legend").textContent = state.mode === "state"
-    ? "colored by the current metric · bold outline = selected · click a state to toggle"
-    : "shaded area = region's territory · dot size = metric value · click a territory or dot to toggle";
+    ? "hover a state for team-by-team details · click to toggle"
+    : "hover a territory for team-by-team details · click to toggle";
 
   if (!mapSkeleton) buildMapSkeleton();
 
@@ -689,7 +745,6 @@ function renderMap({ ranked, idle }) {
   const values = ranked.map(metricValue).filter((v) => v !== null && !Number.isNaN(v));
   const maxV = isPctMetric() ? 1 : Math.max(...values, 1);
   const minV = Math.min(...values, 0);
-  const maxAbs = Math.max(...values.map(Math.abs), 0.0001);
 
   const regions = allRegions();
   const sel = new Set(selectedIds());
@@ -699,7 +754,7 @@ function renderMap({ ranked, idle }) {
   const cellsG = document.getElementById("map-cells");
   mapEls.clear();
 
-  /* ── state mode: choropleth on the states themselves ── */
+  /* ── state mode: rank-keyed blue→red states ── */
   if (state.mode === "state") {
     dotsG.innerHTML = "";
     labelsG.innerHTML = "";
@@ -711,47 +766,27 @@ function renderMap({ ranked, idle }) {
       const exists = regions.some((r) => r.id === id);
       p.style.fill = "";
       if (computed) p.style.fill = computed.color;
-      p.style.fillOpacity = computed ? (sel.has(id) ? "0.95" : "0.55") : "1";
+      p.style.fillOpacity = computed ? "0.88" : "1";
       p.classList.toggle("clickable", !!exists);
       p.classList.toggle("selected", sel.has(id));
       p.classList.remove("hl");
       p.onclick = exists ? () => toggleRegion(id) : null;
-
-      const title = document.createElementNS(svgNS, "title");
-      title.textContent = computed
-        ? `${computed.region.name} — ${fmtMetric(computed)} (${fmtRecord(computed)}, ${computed.gp} GP in ${windowLabel()})`
-        : `${window.STATE_NAMES[abbr] ?? abbr}${exists ? "" : " — no franchises (in active leagues)"}`;
       p.innerHTML = "";
-      p.appendChild(title);
-
+      if (computed) {
+        attachPopup(p, id);
+      } else {
+        const title = document.createElementNS(svgNS, "title");
+        title.textContent = `${window.STATE_NAMES[abbr] ?? abbr}${exists ? "" : " — no franchises (in active leagues)"}`;
+        p.appendChild(title);
+      }
       if (exists) mapEls.set(id, { states: [p] });
     }
-
-    // legend
-    const legend = document.getElementById("map-legend");
-    if (ranked.length) {
-      legend.classList.remove("hidden");
-      legend.innerHTML = "";
-      const grad = el("div", "grad");
-      if (isPctMetric()) {
-        grad.style.background = `linear-gradient(90deg, ${SEQ_STOPS[0]}, ${SEQ_STOPS[1]}, ${SEQ_STOPS[2]})`;
-        legend.append(el("span", null, "0%"), grad, el("span", null, "100%"));
-      } else if (state.metric === "index") {
-        grad.style.background = `linear-gradient(90deg, ${DIV_STOPS[0]}, ${DIV_STOPS[1]}, ${DIV_STOPS[2]})`;
-        legend.append(el("span", null, fmtAxis(-maxAbs)), grad, el("span", null, fmtAxis(maxAbs)));
-      } else {
-        grad.style.background = `linear-gradient(90deg, ${SEQ_STOPS[0]}, ${SEQ_STOPS[1]}, ${SEQ_STOPS[2]})`;
-        legend.append(el("span", null, "0"), grad, el("span", null, fmtAxis(maxV)));
-      }
-    } else {
-      legend.classList.add("hidden");
-    }
+    renderBlueRedLegend(ranked);
     return;
   }
 
   /* ── city mode: reset state shading, draw territories ── */
-  const legend = document.getElementById("map-legend");
-  legend.classList.add("hidden");
+  renderBlueRedLegend(ranked);
   for (const p of statesG.children) {
     p.style.fill = "";
     p.style.fillOpacity = "";
@@ -781,11 +816,7 @@ function renderMap({ ranked, idle }) {
       path.setAttribute("stroke", computed.color ?? "#a99877");
       path.setAttribute("stroke-opacity", "0.55");
 
-      const title = document.createElementNS(svgNS, "title");
-      title.textContent = computed.gp > 0
-        ? `${region.name} — ${fmtMetric(computed)} (${fmtRecord(computed)}, ${computed.gp} GP in ${windowLabel()})`
-        : `${region.name} — no games in ${windowLabel()}`;
-      path.appendChild(title);
+      attachPopup(path, region.id);
       path.addEventListener("click", () => toggleRegion(region.id));
       cellsG.appendChild(path);
       const entry = mapEls.get(region.id) ?? { cells: [], dots: [], states: [] };
@@ -794,7 +825,7 @@ function renderMap({ ranked, idle }) {
     }
   }
 
-  /* dots */
+  /* dots + team-logo clusters */
   dotsG.innerHTML = "";
   labelsG.innerHTML = "";
   for (const region of regions) {
@@ -802,8 +833,32 @@ function renderMap({ ranked, idle }) {
     if (!pos) continue;
     const computed = byId.get(region.id);
     const isSelected = sel.has(region.id);
-    const color = computed?.color ?? "#a99877";
 
+    if (!isSelected) {
+      // small neutral dot with a hint tooltip
+      const g = document.createElementNS(svgNS, "g");
+      g.setAttribute("class", "region-dot");
+      const halo = document.createElementNS(svgNS, "circle");
+      halo.setAttribute("cx", pos[0]); halo.setAttribute("cy", pos[1]);
+      halo.setAttribute("r", 10);
+      halo.setAttribute("fill", "transparent");
+      halo.style.pointerEvents = "all";
+      const dot = document.createElementNS(svgNS, "circle");
+      dot.setAttribute("cx", pos[0]); dot.setAttribute("cy", pos[1]);
+      dot.setAttribute("r", "4");
+      dot.setAttribute("fill", "#b3a68a");
+      dot.setAttribute("stroke", "#fbf7ec");
+      dot.setAttribute("stroke-width", "1.2");
+      const title = document.createElementNS(svgNS, "title");
+      title.textContent = `${region.name} (${resolveRegionTeams(region).length} teams) — click to add`;
+      g.appendChild(halo); g.appendChild(dot); g.appendChild(title);
+      g.addEventListener("click", () => toggleRegion(region.id));
+      dotsG.appendChild(g);
+      continue;
+    }
+
+    // selected: metric dot, team-logo cluster, name label, hover popup
+    const color = computed.color ?? "#b3a68a";
     const g = document.createElementNS(svgNS, "g");
     g.setAttribute("class", "region-dot");
 
@@ -814,7 +869,7 @@ function renderMap({ ranked, idle }) {
     halo.style.pointerEvents = "all";
 
     const dot = document.createElementNS(svgNS, "circle");
-    const v = computed ? metricValue(computed) : null;
+    const v = metricValue(computed);
     let r = 4;
     if (v !== null && !Number.isNaN(v)) {
       const t = isPctMetric() ? v : Math.max(0, Math.min(1, (v - minV) / ((maxV - minV) || 1)));
@@ -822,33 +877,59 @@ function renderMap({ ranked, idle }) {
     }
     dot.setAttribute("cx", pos[0]); dot.setAttribute("cy", pos[1]);
     dot.setAttribute("r", r.toFixed(1));
-    dot.setAttribute("fill", isSelected ? color : "#a99877");
-    dot.setAttribute("stroke", isSelected ? "#fbf7ec" : "#e8dfc9");
-    dot.setAttribute("stroke-width", isSelected ? 2 : 1.2);
-
-    const title = document.createElementNS(svgNS, "title");
-    title.textContent = computed
-      ? `${region.name} — ${fmtMetric(computed)} (${fmtRecord(computed)}, ${computed.gp} GP in ${windowLabel()})`
-      : `${region.name} — no games in ${windowLabel()}`;
+    dot.setAttribute("fill", color);
+    dot.setAttribute("stroke", "#fbf7ec");
+    dot.setAttribute("stroke-width", "2");
 
     g.appendChild(halo);
     g.appendChild(dot);
-    g.appendChild(title);
+    attachPopup(g, region.id);
     g.addEventListener("click", () => toggleRegion(region.id));
+
+    // team-logo cluster hovering above the dot
+    const teams = computed.teams;
+    const n = teams.filter((t) => t.team?.logo).length;
+    let labelY = pos[1] - r - 10;
+    if (n > 0) {
+      const s = n <= 3 ? 17 : n <= 6 ? 14 : 12;
+      const gap = s + 2;
+      const perRow = Math.min(6, n);
+      const rows = Math.ceil(n / perRow);
+      const clusterTop = pos[1] - r - 10 - rows * gap;
+      let placed = 0;
+      for (const t of teams) {
+        if (!t.team?.logo) continue;
+        const row = Math.floor(placed / perRow);
+        const inRowCount = Math.min(n - row * perRow, perRow);
+        const idx = placed % perRow;
+        const x = pos[0] - (inRowCount * gap) / 2 + idx * gap;
+        const y = clusterTop + row * gap;
+        const logo = document.createElementNS(svgNS, "image");
+        logo.setAttribute("href", t.team.logo);
+        logo.setAttribute("x", x.toFixed(1));
+        logo.setAttribute("y", y.toFixed(1));
+        logo.setAttribute("width", s);
+        logo.setAttribute("height", s);
+        logo.setAttribute("class", "map-team");
+        logo.setAttribute("preserveAspectRatio", "xMidYMid meet");
+        g.appendChild(logo);
+        placed++;
+      }
+      labelY = clusterTop - 7;
+    }
+
+    const label = document.createElementNS(svgNS, "text");
+    label.setAttribute("x", pos[0]);
+    label.setAttribute("y", labelY.toFixed(1));
+    label.setAttribute("text-anchor", "middle");
+    label.setAttribute("class", "map-label");
+    label.textContent = region.name;
+    g.appendChild(label);
+
     dotsG.appendChild(g);
     const entry = mapEls.get(region.id) ?? { cells: [], dots: [], states: [] };
     entry.dots.push(g);
     mapEls.set(region.id, entry);
-
-    if (isSelected) {
-      const label = document.createElementNS(svgNS, "text");
-      label.setAttribute("x", pos[0]);
-      label.setAttribute("y", pos[1] - r - 6);
-      label.setAttribute("text-anchor", "middle");
-      label.setAttribute("class", "map-label");
-      label.textContent = region.name;
-      labelsG.appendChild(label);
-    }
   }
 }
 
@@ -979,6 +1060,7 @@ function renderRankings({ ranked, idle }) {
 function renderAll() {
   renderControls();
   const computed = computeAll();
+  lastComputed = computed;
   renderMap(computed);
   renderRegionChips();
   renderRankings(computed);
