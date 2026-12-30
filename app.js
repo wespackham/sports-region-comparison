@@ -29,6 +29,7 @@ const METRICS = [
   { id: "wins",     label: "Wins",       hint: "Total wins across every team in the region" },
   { id: "wwins",    label: "Weighted",   hint: "Weighted total wins — scaled by season length, so an NFL win (of 17) counts ~4.8× an NBA win (of 82). Grows with team count." },
   { id: "wwinspct", label: "Weighted %", hint: "Weighted win rate — weighted wins ÷ weighted games played. Same scarcity weighting, but normalized so a 12-team region doesn't beat a 2-team one just for having more teams" },
+  { id: "streak",   label: "Streak",     hint: "Combined momentum — each team's current win streak (+) or loss streak (−), summed across the region" },
   { id: "index",    label: "Index",      hint: "Avg scoring margin as % of the league's avg game total — comparable across sports" },
 ];
 
@@ -344,9 +345,10 @@ function computeRegion(region, tf, n) {
   const teams = resolveRegionTeams(region).map((t) => ({ ...t, stats: teamWindowStats(t.league, t.id, tf, n) }));
   const active = teams.filter((t) => t.stats && t.stats.gp > 0);
   if (!active.length) {
-    return { region, teams, active: [], gp: 0, w: 0, l: 0, d: 0, otl: 0, winpct: null, wins: 0, wwins: 0, wwinspct: null, index: null, color: null };
+    return { region, teams, active: [], gp: 0, w: 0, l: 0, d: 0, otl: 0, winpct: null, wins: 0, wwins: 0, wwinspct: null, streak: 0, bestWin: 0, hotTeams: 0, coldTeams: 0, index: null, color: null };
   }
   let gp = 0, w = 0, l = 0, d = 0, otl = 0, margin = 0, wwins = 0, wgp = 0;
+  let streak = 0, bestWin = 0, hotTeams = 0, coldTeams = 0;
   const avgCache = {};
   for (const t of active) {
     const s = t.stats;
@@ -354,6 +356,13 @@ function computeRegion(region, tf, n) {
     gp += s.gp; w += s.w; l += s.l; d += s.d; otl += s.otl ?? 0;
     wwins += s.w * weight;
     wgp += s.gp * weight;
+    // combined momentum: + current win streak / − current loss streak per team
+    const st = streakFor(t.league, t.id, s);
+    if (st) {
+      t.stats.streak = st;
+      if (st.kind === "W") { streak += st.count; bestWin = Math.max(bestWin, st.count); hotTeams++; }
+      else if (st.kind === "L") { streak -= st.count; coldTeams++; }
+    }
     if (s.games.length) {
       if (!avgCache[t.league]) avgCache[t.league] = leagueAvgTotal(t.league, tf, n) || 1;
       for (const g of s.games) {
@@ -369,6 +378,7 @@ function computeRegion(region, tf, n) {
     wins: w,
     wwins,
     wwinspct: wwins / wgp,
+    streak, bestWin, hotTeams, coldTeams,
     index: (margin / gp) * 100,
     color: null,
   };
@@ -379,6 +389,7 @@ function metricValue(r) {
   if (state.metric === "wins") return r.wins;
   if (state.metric === "wwins") return r.wwins;
   if (state.metric === "wwinspct") return r.wwinspct;
+  if (state.metric === "streak") return r.streak;
   return r.index;
 }
 
@@ -437,6 +448,7 @@ function fmtMetric(r) {
   if (state.metric === "winpct" || state.metric === "wwinspct") return `${(v * 100).toFixed(1)}%`;
   if (state.metric === "wins") return String(v);
   if (state.metric === "wwins") return v.toFixed(1);
+  if (state.metric === "streak") return `${v > 0 ? "+" : ""}${v}`;
   return `${v >= 0 ? "+" : ""}${v.toFixed(1)}`;
 }
 
@@ -695,6 +707,9 @@ function showPopup(regionId, ev) {
       }
       row.appendChild(el("span", "mp-lg", LEAGUES[t.league].label));
       row.appendChild(el("span", "mp-name", t.team?.short ?? t.team?.name ?? t.id));
+      if (state.metric === "streak" && t.stats?.streak && t.stats.streak.count > 1) {
+        row.appendChild(el("span", `streak ${t.stats.streak.kind.toLowerCase()}`, `${t.stats.streak.kind}${t.stats.streak.count}`));
+      }
       if (t.stats && t.stats.gp > 0) {
         const wpct = Math.round(((t.stats.w + 0.5 * t.stats.d) / t.stats.gp) * 100);
         row.appendChild(el("span", "mp-rec", `${fmtTeamRecord(t.stats)} · ${wpct}%`));
@@ -869,7 +884,7 @@ function renderMap({ ranked, idle }) {
       halo.style.pointerEvents = "all";
       const dot = document.createElementNS(svgNS, "circle");
       dot.setAttribute("cx", pos[0]); dot.setAttribute("cy", pos[1]);
-      dot.setAttribute("r", "4");
+      dot.setAttribute("r", "5");
       dot.setAttribute("fill", "#b3a68a");
       dot.setAttribute("stroke", "#fbf7ec");
       dot.setAttribute("stroke-width", "1.2");
@@ -888,16 +903,16 @@ function renderMap({ ranked, idle }) {
 
     const halo = document.createElementNS(svgNS, "circle");
     halo.setAttribute("cx", pos[0]); halo.setAttribute("cy", pos[1]);
-    halo.setAttribute("r", 11);
+    halo.setAttribute("r", 13);
     halo.setAttribute("fill", "transparent");
     halo.style.pointerEvents = "all";
 
     const dot = document.createElementNS(svgNS, "circle");
     const v = metricValue(computed);
-    let r = 4;
+    let r = 5;
     if (v !== null && !Number.isNaN(v)) {
       const t = isPctMetric() ? v : Math.max(0, Math.min(1, (v - minV) / ((maxV - minV) || 1)));
-      r = 4 + 7 * t;
+      r = 5 + 9 * t;
     }
     dot.setAttribute("cx", pos[0]); dot.setAttribute("cy", pos[1]);
     dot.setAttribute("r", r.toFixed(1));
@@ -981,7 +996,8 @@ function renderRankings({ ranked, idle }) {
   title.textContent = state.metric === "winpct" ? "Win % ranking"
     : state.metric === "wins" ? "Total wins ranking"
     : state.metric === "wwins" ? "Weighted wins ranking"
-    : state.metric === "wwinspct" ? "Weighted win % ranking" : "Performance index ranking";
+    : state.metric === "wwinspct" ? "Weighted win % ranking"
+    : state.metric === "streak" ? "Momentum ranking (combined streaks)" : "Performance index ranking";
   const teamCount = new Set(ranked.flatMap((r) => r.active.map((t) => t.league + t.id))).size;
   meta.textContent = `${windowLabel()} · ${ranked.length} region${ranked.length === 1 ? "" : "s"} · ${teamCount} team${teamCount === 1 ? "" : "s"}`;
 
@@ -1019,7 +1035,11 @@ function renderRankings({ ranked, idle }) {
 
     const stat = el("div", "rank-stat");
     stat.appendChild(el("div", "rank-value", fmtMetric(r)));
-    stat.appendChild(el("div", "rank-sub", `${fmtRecord(r)} · ${r.gp} GP`));
+    if (state.metric === "streak") {
+      stat.appendChild(el("div", "rank-sub", `best W${r.bestWin} · ${r.hotTeams} hot / ${r.coldTeams} cold`));
+    } else {
+      stat.appendChild(el("div", "rank-sub", `${fmtRecord(r)} · ${r.gp} GP`));
+    }
     main.appendChild(stat);
     card.appendChild(main);
 
@@ -1049,7 +1069,7 @@ function renderRankings({ ranked, idle }) {
       row.appendChild(el("span", "team-name", t.team?.name ?? t.id));
       if (t.stats && t.stats.gp > 0) {
         const streak = streakFor(t.league, t.id, t.stats);
-        if (streak && streak.count > 1) {
+        if (streak && (streak.count > 1 || state.metric === "streak")) {
           row.appendChild(el("span", `streak ${streak.kind.toLowerCase()}`, `${streak.kind}${streak.count}`));
         }
       }
@@ -1173,7 +1193,7 @@ function wireUi() {
   document.getElementById("n-stepper").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-n]");
     if (!b) return;
-    state.n = Math.min(25, Math.max(3, state.n + Number(b.dataset.n)));
+    state.n = Math.min(25, Math.max(1, state.n + Number(b.dataset.n)));
     saveState(); renderAll();
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });

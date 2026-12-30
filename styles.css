@@ -338,7 +338,7 @@ body {
 
 /* region name labels on the map */
 .map-label {
-  font: 700 11px var(--font);
+  font: 700 16px var(--font);
   fill: #33291a;
   paint-order: stroke;
   stroke: #fbf7ec;
@@ -362,11 +362,40 @@ body {
 .layout {
   display: grid;
   grid-template-columns: 280px 1fr;
+  grid-template-areas: "regions results";
   gap: 20px;
   margin-top: 18px;
   align-items: start;
 }
-@media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+
+.regions-panel { grid-area: regions; }
+.map-card { grid-area: map; }
+.results { grid-area: results; min-width: 0; }
+
+/* Wide screens: regions | map | results side by side */
+@media (min-width: 1240px) {
+  .wrap { max-width: 1500px; }
+  .layout {
+    grid-template-columns: 250px minmax(430px, 560px) minmax(0, 1fr);
+    grid-template-areas: "regions map results";
+  }
+  .map-card {
+    position: sticky;
+    top: 92px;
+    align-self: start;
+    padding: 12px 12px 8px;
+  }
+}
+
+/* Medium: map spans the top, regions + results below */
+@media (min-width: 861px) and (max-width: 1239px) {
+  .layout { grid-template-areas: "map map" "regions results"; }
+}
+
+/* Narrow: everything stacked */
+@media (max-width: 860px) {
+  .layout { grid-template-columns: 1fr; grid-template-areas: "map" "regions" "results"; }
+}
 
 /* ─── Regions panel ── */
 

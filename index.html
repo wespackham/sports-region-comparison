@@ -58,16 +58,6 @@
     </div>
   </section>
 
-  <!-- Map -->
-  <section class="map-card" id="map-card" aria-label="Map">
-    <div class="map-head">
-      <h2 id="map-title">Map</h2>
-      <span class="map-legend" id="map-legend">dot size = metric value · click a dot to toggle the region</span>
-    </div>
-    <div class="map-box" id="map"></div>
-    <div class="map-legend-bar hidden" id="map-legend"></div>
-  </section>
-
   <div class="layout">
     <!-- Region picker -->
     <aside class="regions-panel" aria-label="Regions">
@@ -83,6 +73,16 @@
       <div class="region-chips" id="region-chips"></div>
       <p class="panel-note" id="regions-note">Missing a matchup? Build a custom region from any teams.</p>
     </aside>
+
+    <!-- Map (sits beside the rankings on wide screens) -->
+    <section class="map-card" id="map-card" aria-label="Map">
+      <div class="map-head">
+        <h2 id="map-title">Map</h2>
+        <span class="map-legend" id="map-legend">dot size = metric value · click a dot to toggle the region</span>
+      </div>
+      <div class="map-box" id="map"></div>
+      <div class="map-legend-bar hidden" id="map-legend"></div>
+    </section>
 
     <!-- Results -->
     <section class="results" aria-label="Comparison">
