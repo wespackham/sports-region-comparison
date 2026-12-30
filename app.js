@@ -25,10 +25,11 @@ const TIMEFRAMES = [
 ];
 
 const METRICS = [
-  { id: "winpct", label: "Win %", hint: "Win % — draws count as half a win, weighted by games played" },
-  { id: "wins",   label: "Wins",  hint: "Total wins across every team in the region" },
-  { id: "wwins",  label: "Weighted", hint: "Weighted wins — scaled by season length, so an NFL win (of 17) counts ~4.8× an NBA win (of 82) and ~2× an MLB win (of 162)" },
-  { id: "index",  label: "Index", hint: "Avg scoring margin as % of the league's avg game total — comparable across sports" },
+  { id: "winpct",   label: "Win %",      hint: "Win % — draws count as half a win, weighted by games played" },
+  { id: "wins",     label: "Wins",       hint: "Total wins across every team in the region" },
+  { id: "wwins",    label: "Weighted",   hint: "Weighted total wins — scaled by season length, so an NFL win (of 17) counts ~4.8× an NBA win (of 82). Grows with team count." },
+  { id: "wwinspct", label: "Weighted %", hint: "Weighted win rate — weighted wins ÷ weighted games played. Same scarcity weighting, but normalized so a 12-team region doesn't beat a 2-team one just for having more teams" },
+  { id: "index",    label: "Index",      hint: "Avg scoring margin as % of the league's avg game total — comparable across sports" },
 ];
 
 /* Regular-season length per league — the scarcity factor for weighted wins */
@@ -342,14 +343,16 @@ function computeRegion(region, tf, n) {
   const teams = resolveRegionTeams(region).map((t) => ({ ...t, stats: teamWindowStats(t.league, t.id, tf, n) }));
   const active = teams.filter((t) => t.stats && t.stats.gp > 0);
   if (!active.length) {
-    return { region, teams, active: [], gp: 0, w: 0, l: 0, d: 0, winpct: null, wins: 0, index: null, color: null };
+    return { region, teams, active: [], gp: 0, w: 0, l: 0, d: 0, winpct: null, wins: 0, wwins: 0, wwinspct: null, index: null, color: null };
   }
-  let gp = 0, w = 0, l = 0, d = 0, margin = 0, wwins = 0;
+  let gp = 0, w = 0, l = 0, d = 0, margin = 0, wwins = 0, wgp = 0;
   const avgCache = {};
   for (const t of active) {
     const s = t.stats;
+    const weight = WINS_REF / (SEASON_GAMES[t.league] ?? WINS_REF);
     gp += s.gp; w += s.w; l += s.l; d += s.d;
-    wwins += s.w * (WINS_REF / (SEASON_GAMES[t.league] ?? WINS_REF));
+    wwins += s.w * weight;
+    wgp += s.gp * weight;
     if (s.games.length) {
       if (!avgCache[t.league]) avgCache[t.league] = leagueAvgTotal(t.league, tf, n) || 1;
       for (const g of s.games) {
@@ -364,6 +367,7 @@ function computeRegion(region, tf, n) {
     winpct: (w + 0.5 * d) / gp,
     wins: w,
     wwins,
+    wwinspct: wwins / wgp,
     index: (margin / gp) * 100,
     color: null,
   };
@@ -373,7 +377,13 @@ function metricValue(r) {
   if (state.metric === "winpct") return r.winpct;
   if (state.metric === "wins") return r.wins;
   if (state.metric === "wwins") return r.wwins;
+  if (state.metric === "wwinspct") return r.wwinspct;
   return r.index;
+}
+
+/* metrics expressed as a 0..1 fraction (win-rate style) */
+function isPctMetric() {
+  return state.metric === "winpct" || state.metric === "wwinspct";
 }
 
 function computeAll() {
@@ -397,7 +407,7 @@ function computeAll() {
     for (const r of ranked) {
       const v = metricValue(r);
       if (v === null || Number.isNaN(v)) { r.color = "#d8cdb2"; continue; }
-      if (state.metric === "winpct") r.color = scaleColor(SEQ_STOPS, v);
+      if (isPctMetric()) r.color = scaleColor(SEQ_STOPS, v);
       else if (state.metric === "wins" || state.metric === "wwins") r.color = scaleColor(SEQ_STOPS, v / Math.max(...vals, 1));
       else r.color = scaleColor(DIV_STOPS, (v + maxAbs) / (2 * maxAbs));
     }
@@ -434,7 +444,7 @@ function fmtMonth(ym) {
 function fmtMetric(r) {
   const v = metricValue(r);
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
-  if (state.metric === "winpct") return `${(v * 100).toFixed(1)}%`;
+  if (state.metric === "winpct" || state.metric === "wwinspct") return `${(v * 100).toFixed(1)}%`;
   if (state.metric === "wins") return String(v);
   if (state.metric === "wwins") return v.toFixed(1);
   return `${v >= 0 ? "+" : ""}${v.toFixed(1)}`;
@@ -454,7 +464,7 @@ function windowLabel() {
 }
 
 function fmtAxis(v) {
-  if (state.metric === "winpct") return `${Math.round(v * 100)}%`;
+  if (isPctMetric()) return `${Math.round(v * 100)}%`;
   if (state.metric === "wins") return String(Math.round(v));
   if (state.metric === "wwins") return String(Math.round(v));
   return `${v >= 0 ? "+" : ""}${v.toFixed(0)}`;
@@ -677,7 +687,7 @@ function renderMap({ ranked, idle }) {
   for (const r of [...ranked, ...idle]) byId.set(r.region.id, r);
 
   const values = ranked.map(metricValue).filter((v) => v !== null && !Number.isNaN(v));
-  const maxV = state.metric === "winpct" ? 1 : Math.max(...values, 1);
+  const maxV = isPctMetric() ? 1 : Math.max(...values, 1);
   const minV = Math.min(...values, 0);
   const maxAbs = Math.max(...values.map(Math.abs), 0.0001);
 
@@ -723,13 +733,15 @@ function renderMap({ ranked, idle }) {
       legend.classList.remove("hidden");
       legend.innerHTML = "";
       const grad = el("div", "grad");
-      if (state.metric === "index") {
+      if (isPctMetric()) {
+        grad.style.background = `linear-gradient(90deg, ${SEQ_STOPS[0]}, ${SEQ_STOPS[1]}, ${SEQ_STOPS[2]})`;
+        legend.append(el("span", null, "0%"), grad, el("span", null, "100%"));
+      } else if (state.metric === "index") {
         grad.style.background = `linear-gradient(90deg, ${DIV_STOPS[0]}, ${DIV_STOPS[1]}, ${DIV_STOPS[2]})`;
         legend.append(el("span", null, fmtAxis(-maxAbs)), grad, el("span", null, fmtAxis(maxAbs)));
       } else {
         grad.style.background = `linear-gradient(90deg, ${SEQ_STOPS[0]}, ${SEQ_STOPS[1]}, ${SEQ_STOPS[2]})`;
-        const lo = state.metric === "winpct" ? 0 : Math.min(...values, 0);
-        legend.append(el("span", null, fmtAxis(lo)), grad, el("span", null, fmtAxis(state.metric === "winpct" ? 1 : maxV)));
+        legend.append(el("span", null, "0"), grad, el("span", null, fmtAxis(maxV)));
       }
     } else {
       legend.classList.add("hidden");
@@ -805,7 +817,7 @@ function renderMap({ ranked, idle }) {
     const v = computed ? metricValue(computed) : null;
     let r = 4;
     if (v !== null && !Number.isNaN(v)) {
-      const t = state.metric === "winpct" ? v : Math.max(0, Math.min(1, (v - minV) / ((maxV - minV) || 1)));
+      const t = isPctMetric() ? v : Math.max(0, Math.min(1, (v - minV) / ((maxV - minV) || 1)));
       r = 4 + 7 * t;
     }
     dot.setAttribute("cx", pos[0]); dot.setAttribute("cy", pos[1]);
@@ -861,14 +873,15 @@ function renderRankings({ ranked, idle }) {
 
   title.textContent = state.metric === "winpct" ? "Win % ranking"
     : state.metric === "wins" ? "Total wins ranking"
-    : state.metric === "wwins" ? "Weighted wins ranking" : "Performance index ranking";
+    : state.metric === "wwins" ? "Weighted wins ranking"
+    : state.metric === "wwinspct" ? "Weighted win % ranking" : "Performance index ranking";
   const teamCount = new Set(ranked.flatMap((r) => r.active.map((t) => t.league + t.id))).size;
   meta.textContent = `${windowLabel()} · ${ranked.length} region${ranked.length === 1 ? "" : "s"} · ${teamCount} team${teamCount === 1 ? "" : "s"}`;
 
   if (!ranked.length) return;
 
   const values = ranked.map(metricValue).filter((v) => v !== null && !Number.isNaN(v));
-  const maxV = state.metric === "winpct" ? 1 : Math.max(...values, 1);
+  const maxV = isPctMetric() ? 1 : Math.max(...values, 1);
   const minV = Math.min(...values, 0);
 
   for (let i = 0; i < ranked.length; i++) {
@@ -908,7 +921,7 @@ function renderRankings({ ranked, idle }) {
     const fill = el("i");
     let pct = 6;
     if (v !== null && !Number.isNaN(v)) {
-      if (state.metric === "winpct") pct = Math.max(2, v * 100);
+      if (isPctMetric()) pct = Math.max(2, v * 100);
       else pct = Math.max(2, 8 + 92 * ((v - minV) / ((maxV - minV) || 1)));
     }
     fill.style.width = `${Math.min(pct, 100)}%`;

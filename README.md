@@ -11,6 +11,9 @@ Charlotte FC) vs **Atlanta** (Falcons, Hawks, Braves, Dream, Atlanta United).
 - **Weighted wins** — raw wins scaled by season length, so scarce wins count more:
   an NFL win (out of 17) is worth ~4.8× an NBA win (out of 82), an MLB win (out of
   162) ~0.5×. The fairest cross-sport "who's winning more" total.
+- **Weighted %** — weighted wins ÷ weighted games played: the same scarcity
+  weighting, normalized so a 12-team region doesn't beat a 2-team region just by
+  having more teams.
 - **Index** — average scoring margin expressed as a % of the league's average game
   total, so NFL and NHL margins are comparable. A region averaging +8.4 wins its
   games by 8.4% more than the average game of its leagues.
