@@ -307,7 +307,12 @@ function teamWindowStats(league, teamId, tf, n) {
     pf += mine; pa += g.h === teamId ? g.as : g.hs;
     if (g.w === teamId) w++;
     else if (g.w === null || g.w === undefined) d++;
-    else { l++; if (g.ot) otl++; }
+    else {
+      l++;
+      // only the NHL treats OT/SO losses as a separate standings column;
+      // every other league counts them as plain losses
+      if (league === "nhl" && g.ot) otl++;
+    }
   }
   return { gp: games.length, w, l, d, otl, pf, pa, games };
 }
