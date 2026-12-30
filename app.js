@@ -33,6 +33,32 @@ const METRICS = [
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December"];
 
+/* Distinct palette for region territories (city mode) */
+const REGION_COLORS = [
+  "#b07d26", "#2e8b8b", "#a83a4e", "#5a7d2a", "#7a4fa0", "#3b6ea5",
+  "#c05f33", "#5c6f7d", "#9a4f86", "#2f6b4f", "#8c4a2f", "#34495e",
+];
+const colorFor = (i) => REGION_COLORS[i % REGION_COLORS.length];
+
+/* color scales for the state-mode choropleth */
+const SEQ_STOPS = ["#f6efdd", "#dcb35c", "#8f6415"];       // light tan → gold → deep bronze
+const DIV_STOPS = ["#b04a3a", "#f6efdd", "#3e7d3a"];       // red → parchment → green
+
+function hex2rgb(h) {
+  const n = parseInt(h.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function mixHex(a, b, t) {
+  const A = hex2rgb(a), B = hex2rgb(b);
+  const c = A.map((v, i) => Math.round(v + (B[i] - v) * t));
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+function scaleColor(stops, t) {
+  t = Math.max(0, Math.min(1, t));
+  const seg = t < 0.5 ? [stops[0], stops[1], t * 2] : [stops[1], stops[2], (t - 0.5) * 2];
+  return mixHex(seg[0], seg[1], seg[2]);
+}
+
 /* ─── State ───────────────────────────────────────────────────────── */
 
 const DEFAULT_STATE = {
@@ -53,12 +79,12 @@ let dataMeta = null;      // parsed data/index.json
 let mapData = null;       // parsed assets/us-map.json
 let mapSkeleton = false;  // whether the static svg layer is drawn
 let liveRefreshed = false;
+const mapEls = new Map(); // region id -> {cells:[], dots:[], states:[]}
 
 function loadState() {
   try {
     const saved = JSON.parse(localStorage.getItem("region-faceoff") || "null");
     if (saved && typeof saved === "object") {
-      // migrate pre-mode selections ({selected: [..]} -> {selected: {city: [..]}})
       const sel = Array.isArray(saved.selected)
         ? { city: saved.selected, state: [] }
         : { city: saved.selected?.city ?? DEFAULT_STATE.selected.city, state: saved.selected?.state ?? [] };
@@ -106,7 +132,7 @@ function leagueDataset(key) {
   loadPromises[key] = (async () => {
     try {
       const ds = await (await fetch(`data/${key}.json`)).json();
-      ds._teamGames = null; // lazy index
+      ds._teamGames = null;
       dataStore[key] = ds;
       return ds;
     } catch (err) {
@@ -122,7 +148,6 @@ async function loadActiveLeagues() {
   await Promise.all([...state.leagues].map(leagueDataset));
 }
 
-/** Index each team's games (sorted newest first) for "last N games" windows. */
 function teamGamesIndex(ds) {
   if (ds._teamGames) return ds._teamGames;
   const map = new Map();
@@ -150,7 +175,7 @@ function parseLiveEvent(ev) {
     const hs = Number(home.score), as = Number(away.score);
     if (!Number.isFinite(hs) || !Number.isFinite(as)) return null;
     const st = ev.season?.type ?? 2;
-    if (st === 1) return null; // preseason
+    if (st === 1) return null;
     const winner = comp.competitors.find((c) => c.winner === true);
     return {
       id: String(ev.id), d: ev.date.slice(0, 10), ts: ev.date,
@@ -196,7 +221,7 @@ async function liveRefresh() {
           }
         }
       }
-      ds._teamGames = null; // reindex
+      ds._teamGames = null;
       ok++;
       ds.updated = new Date().toISOString();
     } catch (err) {
@@ -256,7 +281,7 @@ function cutoffIso(days) {
 }
 
 function gamesInWindow(ds, tf, n) {
-  if (tf === "lastN") return null; // handled per team
+  if (tf === "lastN") return null;
   if (tf === "season") return ds.games;
   if (tf === "month") return ds.games.filter((g) => g.d.slice(0, 7) === state.month);
   const days = TIMEFRAMES.find((t) => t.id === tf).days;
@@ -285,7 +310,6 @@ function teamWindowStats(league, teamId, tf, n) {
   return { gp: games.length, w, l, d, pf, pa, games };
 }
 
-/** Streak from the team's most recent games in the window, e.g. "W4" or "L2". */
 function streakFor(league, teamId, stats) {
   const games = [...stats.games].sort((a, b) => (a.ts < b.ts ? 1 : -1));
   if (!games.length) return null;
@@ -296,13 +320,12 @@ function streakFor(league, teamId, stats) {
   return { kind: first, count };
 }
 
-/** League-wide average total points per game inside the window (for the index metric). */
 function leagueAvgTotal(league, tf, n) {
   const ds = dataStore[league];
   if (!ds) return null;
   let games;
   if (tf === "lastN") {
-    games = ds.games.slice(-Math.max(200, n * LEAGUE_KEYS.length)); // recent sample
+    games = ds.games.slice(-Math.max(200, n * LEAGUE_KEYS.length));
   } else {
     games = gamesInWindow(ds, tf, n);
   }
@@ -314,7 +337,7 @@ function computeRegion(region, tf, n) {
   const teams = resolveRegionTeams(region).map((t) => ({ ...t, stats: teamWindowStats(t.league, t.id, tf, n) }));
   const active = teams.filter((t) => t.stats && t.stats.gp > 0);
   if (!active.length) {
-    return { region, teams, active: [], gp: 0, w: 0, l: 0, d: 0, winpct: null, wins: 0, index: null };
+    return { region, teams, active: [], gp: 0, w: 0, l: 0, d: 0, winpct: null, wins: 0, index: null, color: null };
   }
   let gp = 0, w = 0, l = 0, d = 0, margin = 0;
   const avgCache = {};
@@ -335,7 +358,14 @@ function computeRegion(region, tf, n) {
     winpct: (w + 0.5 * d) / gp,
     wins: w,
     index: (margin / gp) * 100,
+    color: null,
   };
+}
+
+function metricValue(r) {
+  if (state.metric === "winpct") return r.winpct;
+  if (state.metric === "wins") return r.wins;
+  return r.index;
 }
 
 function computeAll() {
@@ -346,6 +376,25 @@ function computeAll() {
     .filter((r) => r.gp > 0)
     .sort((a, b) => (metricValue(b) ?? -Infinity) - (metricValue(a) ?? -Infinity));
   const idle = computed.filter((r) => r.gp === 0);
+
+  // assign map/card colors
+  if (state.mode === "city") {
+    ranked.forEach((r, i) => { r.color = colorFor(i); });
+    idle.forEach((r) => { r.color = "#a99877"; });
+  } else {
+    // state mode: color by choropleth value
+    const withVals = [...ranked];
+    const vals = ranked.map(metricValue).filter((v) => v !== null && !Number.isNaN(v));
+    let maxAbs = Math.max(...vals.map(Math.abs), 0.0001);
+    for (const r of ranked) {
+      const v = metricValue(r);
+      if (v === null || Number.isNaN(v)) { r.color = "#d8cdb2"; continue; }
+      if (state.metric === "winpct") r.color = scaleColor(SEQ_STOPS, v);
+      else if (state.metric === "wins") r.color = scaleColor(SEQ_STOPS, v / Math.max(...vals, 1));
+      else r.color = scaleColor(DIV_STOPS, (v + maxAbs) / (2 * maxAbs));
+    }
+    for (const r of idle) r.color = "#d8cdb2";
+  }
   return { ranked, idle };
 }
 
@@ -374,12 +423,6 @@ function fmtMonth(ym) {
   return `${MONTH_NAMES[m - 1]} ${y}`;
 }
 
-function metricValue(r) {
-  if (state.metric === "winpct") return r.winpct;
-  if (state.metric === "wins") return r.wins;
-  return r.index;
-}
-
 function fmtMetric(r) {
   const v = metricValue(r);
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
@@ -399,6 +442,12 @@ function windowLabel() {
   if (state.timeframe === "season") return "season to date";
   if (state.timeframe === "month") return fmtMonth(state.month);
   return TIMEFRAMES.find((t) => t.id === state.timeframe).label.toLowerCase();
+}
+
+function fmtAxis(v) {
+  if (state.metric === "winpct") return `${Math.round(v * 100)}%`;
+  if (state.metric === "wins") return String(Math.round(v));
+  return `${v >= 0 ? "+" : ""}${v.toFixed(0)}`;
 }
 
 /* ─── Rendering: top-level ───────────────────────────────────────── */
@@ -447,7 +496,7 @@ function renderLeaguePills() {
     b.type = "button";
     b.onclick = () => {
       if (state.leagues.includes(key)) {
-        if (state.leagues.length === 1) return; // keep at least one
+        if (state.leagues.length === 1) return;
         state.leagues = state.leagues.filter((l) => l !== key);
       } else {
         state.leagues.push(key);
@@ -521,14 +570,10 @@ function renderRegionChips() {
     chip.type = "button";
     chip.appendChild(el("span", null, region.name));
     chip.appendChild(el("span", "cnt", `${resolveRegionTeams(region).length}`));
-    chip.onclick = () => {
-      setSelected(on ? sel.filter((s) => s !== region.id) : [...sel, region.id]);
-      renderAll();
-    };
+    chip.onclick = () => { toggleRegion(region.id); };
     box.appendChild(chip);
   }
 
-  // custom-region delete buttons (city mode only)
   if (!isState) {
     for (const region of state.custom) {
       const chip = [...box.children].find((c) => c.firstChild.textContent === region.name);
@@ -551,76 +596,191 @@ function renderRegionChips() {
 function buildMapSkeleton() {
   const box = document.getElementById("map");
   box.innerHTML = "";
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
   svg.setAttribute("viewBox", `0 0 ${mapData.w} ${mapData.h}`);
   svg.setAttribute("role", "img");
-  const statesG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+
+  // clip path: the landmass (union of state shapes) — territory cells get clipped to it
+  const defs = document.createElementNS(svgNS, "defs");
+  const clip = document.createElementNS(svgNS, "clipPath");
+  clip.id = "land-clip";
+  for (const d of Object.values(mapData.states)) {
+    const p = document.createElementNS(svgNS, "path");
+    p.setAttribute("d", d);
+    clip.appendChild(p);
+  }
+  defs.appendChild(clip);
+  svg.appendChild(defs);
+
+  const cellsG = document.createElementNS(svgNS, "g");
+  cellsG.id = "map-cells";
+  cellsG.setAttribute("clip-path", "url(#land-clip)");
+
+  const statesG = document.createElementNS(svgNS, "g");
   statesG.id = "map-states";
   for (const [abbr, d] of Object.entries(mapData.states)) {
-    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    const p = document.createElementNS(svgNS, "path");
     p.setAttribute("d", d);
     p.dataset.abbr = abbr;
     statesG.appendChild(p);
   }
-  const dotsG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+
+  const dotsG = document.createElementNS(svgNS, "g");
   dotsG.id = "map-dots";
+  const labelsG = document.createElementNS(svgNS, "g");
+  labelsG.id = "map-labels";
+
+  svg.appendChild(cellsG);
   svg.appendChild(statesG);
   svg.appendChild(dotsG);
+  svg.appendChild(labelsG);
   box.appendChild(svg);
   mapSkeleton = true;
+}
+
+function setMapHighlight(id, on) {
+  const els = mapEls.get(id);
+  if (!els) return;
+  for (const e of [...(els.cells ?? []), ...(els.dots ?? []), ...(els.states ?? [])]) {
+    e.classList.toggle("hl", on);
+  }
+  const card = document.querySelector(`.rank-card[data-region="${id}"]`);
+  if (card) card.classList.toggle("hlh", on);
 }
 
 function renderMap({ ranked, idle }) {
   const card = document.getElementById("map-card");
   if (!mapData) { card.classList.add("hidden"); return; }
   card.classList.remove("hidden");
-  document.getElementById("map-title").textContent = state.mode === "state" ? "Map — states" : "Map — cities & metros";
+  document.getElementById("map-title").textContent = state.mode === "state"
+    ? "Map — state choropleth"
+    : "Map — region territories";
   document.getElementById("map-legend").textContent = state.mode === "state"
-    ? "shaded states have franchises · dot size = metric value · click to toggle"
-    : "dot size = metric value · click a dot to toggle the region";
+    ? "colored by the current metric · bold outline = selected · click a state to toggle"
+    : "shaded area = region's territory · dot size = metric value · click a territory or dot to toggle";
 
   if (!mapSkeleton) buildMapSkeleton();
 
-  const byValue = new Map();
-  for (const r of ranked) byValue.set(r.region.id, r);
-  for (const r of idle) byValue.set(r.region.id, r);
+  const svgNS = "http://www.w3.org/2000/svg";
+  const byId = new Map();
+  for (const r of [...ranked, ...idle]) byId.set(r.region.id, r);
 
   const values = ranked.map(metricValue).filter((v) => v !== null && !Number.isNaN(v));
   const maxV = state.metric === "winpct" ? 1 : Math.max(...values, 1);
   const minV = Math.min(...values, 0);
-  const norm = (v) => (v === null || Number.isNaN(v)) ? 0 : Math.max(0, Math.min(1, 8 + 92 * ((v - minV) / ((maxV - minV) || 1))) / 100);
+  const maxAbs = Math.max(...values.map(Math.abs), 0.0001);
 
+  const regions = allRegions();
   const sel = new Set(selectedIds());
   const statesG = document.getElementById("map-states");
   const dotsG = document.getElementById("map-dots");
-  const svgNS = "http://www.w3.org/2000/svg";
+  const labelsG = document.getElementById("map-labels");
+  const cellsG = document.getElementById("map-cells");
+  mapEls.clear();
 
-  // state shading (state mode)
+  /* ── state mode: choropleth on the states themselves ── */
   if (state.mode === "state") {
+    dotsG.innerHTML = "";
+    labelsG.innerHTML = "";
+    cellsG.innerHTML = "";
     for (const p of statesG.children) {
       const abbr = p.dataset.abbr;
       const id = `st:${abbr}`;
-      p.classList.add("clickable");
-      p.classList.toggle("has-teams", byValue.has(id) || [...allRegions()].some((r) => r.id === id));
+      const computed = byId.get(id);
+      const exists = regions.some((r) => r.id === id);
+      p.style.fill = "";
+      if (computed) p.style.fill = computed.color;
+      p.style.fillOpacity = computed ? (sel.has(id) ? "0.95" : "0.55") : "1";
+      p.classList.toggle("clickable", !!exists);
       p.classList.toggle("selected", sel.has(id));
-      p.onclick = () => { toggleRegion(id); };
+      p.classList.remove("hl");
+      p.onclick = exists ? () => toggleRegion(id) : null;
+
+      const title = document.createElementNS(svgNS, "title");
+      title.textContent = computed
+        ? `${computed.region.name} — ${fmtMetric(computed)} (${fmtRecord(computed)}, ${computed.gp} GP in ${windowLabel()})`
+        : `${window.STATE_NAMES[abbr] ?? abbr}${exists ? "" : " — no franchises (in active leagues)"}`;
+      p.innerHTML = "";
+      p.appendChild(title);
+
+      if (exists) mapEls.set(id, { states: [p] });
     }
-  } else {
-    for (const p of statesG.children) {
-      p.classList.remove("clickable", "has-teams", "selected");
-      p.onclick = null;
+
+    // legend
+    const legend = document.getElementById("map-legend");
+    if (ranked.length) {
+      legend.classList.remove("hidden");
+      legend.innerHTML = "";
+      const grad = el("div", "grad");
+      if (state.metric === "index") {
+        grad.style.background = `linear-gradient(90deg, ${DIV_STOPS[0]}, ${DIV_STOPS[1]}, ${DIV_STOPS[2]})`;
+        legend.append(el("span", null, fmtAxis(-maxAbs)), grad, el("span", null, fmtAxis(maxAbs)));
+      } else {
+        grad.style.background = `linear-gradient(90deg, ${SEQ_STOPS[0]}, ${SEQ_STOPS[1]}, ${SEQ_STOPS[2]})`;
+        const lo = state.metric === "winpct" ? 0 : Math.min(...values, 0);
+        legend.append(el("span", null, fmtAxis(lo)), grad, el("span", null, fmtAxis(state.metric === "winpct" ? 1 : maxV)));
+      }
+    } else {
+      legend.classList.add("hidden");
+    }
+    return;
+  }
+
+  /* ── city mode: reset state shading, draw territories ── */
+  const legend = document.getElementById("map-legend");
+  legend.classList.add("hidden");
+  for (const p of statesG.children) {
+    p.style.fill = "";
+    p.style.fillOpacity = "";
+    p.classList.remove("clickable", "selected", "hl");
+    p.onclick = null;
+    p.innerHTML = "";
+  }
+
+  cellsG.innerHTML = "";
+  if (window.d3?.Delaunay) {
+    const anchored = regions.filter((r) => mapData.dots[r.id]);
+    const pts = anchored.map((r) => mapData.dots[r.id]);
+    const delaunay = window.d3.Delaunay.from(pts);
+    const voronoi = delaunay.voronoi([0, 0, mapData.w, mapData.h]);
+    for (let i = 0; i < anchored.length; i++) {
+      const region = anchored[i];
+      const computed = byId.get(region.id);
+      if (!computed) continue; // unselected regions stay transparent
+      const cell = voronoi.cellPolygon(i);
+      if (!cell) continue;
+      const d = "M" + cell.slice(0, -1).map((pt) => `${pt[0].toFixed(1)},${pt[1].toFixed(1)}`).join("L") + "Z";
+      const path = document.createElementNS(svgNS, "path");
+      path.setAttribute("d", d);
+      path.setAttribute("class", "map-cell");
+      path.setAttribute("fill", computed.color ?? "#a99877");
+      path.setAttribute("fill-opacity", computed.gp > 0 ? "0.16" : "0.07");
+      path.setAttribute("stroke", computed.color ?? "#a99877");
+      path.setAttribute("stroke-opacity", "0.55");
+
+      const title = document.createElementNS(svgNS, "title");
+      title.textContent = computed.gp > 0
+        ? `${region.name} — ${fmtMetric(computed)} (${fmtRecord(computed)}, ${computed.gp} GP in ${windowLabel()})`
+        : `${region.name} — no games in ${windowLabel()}`;
+      path.appendChild(title);
+      path.addEventListener("click", () => toggleRegion(region.id));
+      cellsG.appendChild(path);
+      const entry = mapEls.get(region.id) ?? { cells: [], dots: [], states: [] };
+      entry.cells.push(path);
+      mapEls.set(region.id, entry);
     }
   }
 
-  // dots
+  /* dots */
   dotsG.innerHTML = "";
-  const anchors = state.mode === "state" ? mapData.stateDots : mapData.dots;
-  for (const region of allRegions()) {
-    const pos = anchors[region.id];
-    if (!pos) continue; // e.g. custom regions have no anchor
-    const computed = byValue.get(region.id);
-    const v = computed ? metricValue(computed) : null;
+  labelsG.innerHTML = "";
+  for (const region of regions) {
+    const pos = mapData.dots[region.id];
+    if (!pos) continue;
+    const computed = byId.get(region.id);
     const isSelected = sel.has(region.id);
+    const color = computed?.color ?? "#a99877";
 
     const g = document.createElementNS(svgNS, "g");
     g.setAttribute("class", "region-dot");
@@ -629,15 +789,20 @@ function renderMap({ ranked, idle }) {
     halo.setAttribute("cx", pos[0]); halo.setAttribute("cy", pos[1]);
     halo.setAttribute("r", 11);
     halo.setAttribute("fill", "transparent");
-    halo.style.pointerEvents = "all"; // easier click target
+    halo.style.pointerEvents = "all";
 
     const dot = document.createElementNS(svgNS, "circle");
-    const r = computed && v !== null ? 4 + 7 * norm(v) : 4;
+    const v = computed ? metricValue(computed) : null;
+    let r = 4;
+    if (v !== null && !Number.isNaN(v)) {
+      const t = state.metric === "winpct" ? v : Math.max(0, Math.min(1, (v - minV) / ((maxV - minV) || 1)));
+      r = 4 + 7 * t;
+    }
     dot.setAttribute("cx", pos[0]); dot.setAttribute("cy", pos[1]);
     dot.setAttribute("r", r.toFixed(1));
-    dot.setAttribute("fill", isSelected ? "var(--accent)" : "#a99877");
-    dot.setAttribute("stroke", isSelected ? "var(--accent-strong)" : "#fbf7ec");
-    dot.setAttribute("stroke-width", isSelected ? 1.6 : 1.2);
+    dot.setAttribute("fill", isSelected ? color : "#a99877");
+    dot.setAttribute("stroke", isSelected ? "#fbf7ec" : "#e8dfc9");
+    dot.setAttribute("stroke-width", isSelected ? 2 : 1.2);
 
     const title = document.createElementNS(svgNS, "title");
     title.textContent = computed
@@ -649,6 +814,19 @@ function renderMap({ ranked, idle }) {
     g.appendChild(title);
     g.addEventListener("click", () => toggleRegion(region.id));
     dotsG.appendChild(g);
+    const entry = mapEls.get(region.id) ?? { cells: [], dots: [], states: [] };
+    entry.dots.push(g);
+    mapEls.set(region.id, entry);
+
+    if (isSelected) {
+      const label = document.createElementNS(svgNS, "text");
+      label.setAttribute("x", pos[0]);
+      label.setAttribute("y", pos[1] - r - 6);
+      label.setAttribute("text-anchor", "middle");
+      label.setAttribute("class", "map-label");
+      label.textContent = region.name;
+      labelsG.appendChild(label);
+    }
   }
 }
 
@@ -685,9 +863,16 @@ function renderRankings({ ranked, idle }) {
   for (let i = 0; i < ranked.length; i++) {
     const r = ranked[i];
     const card = el("div", "rank-card" + (i === 0 ? " leader" : ""));
+    card.dataset.region = r.region.id;
+    if (r.color) {
+      card.style.borderLeftColor = r.color;
+      if (i === 0) card.style.boxShadow = `inset 4px 0 0 ${r.color}, var(--shadow)`;
+    }
 
     const main = el("div", "rank-main");
-    main.appendChild(el("div", "rank-num", String(i + 1)));
+    const num = el("div", "rank-num", String(i + 1));
+    if (r.color) num.style.color = r.color;
+    main.appendChild(num);
     main.appendChild(el("div", "rank-name", r.region.name));
 
     const logos = el("div", "rank-logos");
@@ -716,6 +901,7 @@ function renderRankings({ ranked, idle }) {
       else pct = Math.max(2, 8 + 92 * ((v - minV) / ((maxV - minV) || 1)));
     }
     fill.style.width = `${Math.min(pct, 100)}%`;
+    if (r.color) fill.style.background = r.color;
     bar.appendChild(fill);
     card.appendChild(bar);
 
@@ -753,6 +939,8 @@ function renderRankings({ ranked, idle }) {
       bd.classList.toggle("hidden");
       card.classList.toggle("open");
     };
+    card.addEventListener("mouseenter", () => setMapHighlight(r.region.id, true));
+    card.addEventListener("mouseleave", () => setMapHighlight(r.region.id, false));
     card.appendChild(bd);
     box.appendChild(card);
   }
@@ -774,7 +962,7 @@ function renderAll() {
 
 /* ─── Custom region modal ────────────────────────────────────────── */
 
-const modal = { picked: new Set() }; // "league|abbr"
+const modal = { picked: new Set() };
 
 function openModal() {
   modal.picked = new Set();
@@ -858,7 +1046,6 @@ function wireUi() {
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
 
-  // refresh button lives in the topbar
   if (!document.getElementById("btn-refresh")) {
     const btn = el("button", "btn small", "↻ refresh");
     btn.id = "btn-refresh";
@@ -875,7 +1062,6 @@ async function boot() {
   await loadActiveLeagues();
   renderFreshness();
   renderAll();
-  // silent live refresh shortly after first paint
   setTimeout(() => { liveRefresh().catch(() => {}); }, 400);
 }
 
