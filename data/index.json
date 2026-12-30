@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-30T05:52:59.496Z",
+  "generated": "2026-12-30T06:57:38.387Z",
   "leagues": {
     "nfl": {
       "league": "nfl",
@@ -17,16 +17,16 @@
     },
     "nba": {
       "league": "nba",
-      "updated": "2026-12-30T05:53:00.622Z",
-      "seasonStart": "2026-10-01",
-      "games": 490,
+      "updated": "2026-12-30T06:57:46.430Z",
+      "seasonStart": "2026-09-01",
+      "games": 491,
       "teams": 30
     },
     "nhl": {
       "league": "nhl",
-      "updated": "2026-12-30T05:53:01.063Z",
-      "seasonStart": "2026-10-01",
-      "games": 628,
+      "updated": "2026-12-30T06:57:54.627Z",
+      "seasonStart": "2026-09-01",
+      "games": 636,
       "teams": 32
     },
     "mlb": {

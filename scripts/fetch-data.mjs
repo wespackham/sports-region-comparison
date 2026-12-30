@@ -20,8 +20,8 @@ const API = 'https://site.api.espn.com/apis/site/v2/sports';
 
 const LEAGUES = {
   nfl:  { path: 'football/nfl',   label: 'NFL',  start: ({ y, m }) => (m >= 9 ? y : y - 1) + '-09-01' },
-  nba:  { path: 'basketball/nba', label: 'NBA',  start: ({ y, m }) => (m >= 10 ? y : y - 1) + '-10-01' },
-  nhl:  { path: 'hockey/nhl',     label: 'NHL',  start: ({ y, m }) => (m >= 10 ? y : y - 1) + '-10-01' },
+  nba:  { path: 'basketball/nba', label: 'NBA',  start: ({ y, m }) => (m >= 10 ? y : y - 1) + '-09-01' },
+  nhl:  { path: 'hockey/nhl',     label: 'NHL',  start: ({ y, m }) => (m >= 10 ? y : y - 1) + '-09-01' },
   mlb:  { path: 'baseball/mlb',   label: 'MLB',  start: ({ y, m }) => (m >= 3 ? y : y - 1) + '-03-01' },
   wnba: { path: 'basketball/wnba',label: 'WNBA', start: ({ y, m }) => (m >= 5 ? y : y - 1) + '-05-01' },
   mls:  { path: 'soccer/usa.1',   label: 'MLS',  start: ({ y, m }) => (m >= 2 ? y : y - 1) + '-02-01' },
@@ -71,7 +71,9 @@ function parseEvent(ev) {
     const seasonType = ev.season?.type ?? 2;
     if (seasonType === PRESEASON_TYPE) return null; // preseason doesn't count
     const winner = comp.competitors.find((c) => c.winner === true);
-    // winner flag absent on both sides => draw (MLB/NFL ties, soccer draws)
+    // mark OT/SO finishes (NHL overtime losses count differently in standings)
+    const shortDetail = ev.status?.type?.shortDetail ?? "";
+    const isOT = /OT|SO/i.test(shortDetail);
     return {
       id: String(ev.id),
       d: ev.date.slice(0, 10),
@@ -81,6 +83,7 @@ function parseEvent(ev) {
       hs, as,
       w: winner ? String(winner.team.id) : null,
       st: seasonType,
+      ...(isOT ? { ot: 1 } : {}),
     };
   } catch {
     return null;

@@ -176,10 +176,13 @@ function parseLiveEvent(ev) {
     const st = ev.season?.type ?? 2;
     if (st === 1) return null;
     const winner = comp.competitors.find((c) => c.winner === true);
+    const shortDetail = ev.status?.type?.shortDetail ?? "";
+    const isOT = /OT|SO/i.test(shortDetail);
     return {
       id: String(ev.id), d: ev.date.slice(0, 10), ts: ev.date,
       h: String(home.team.id), a: String(away.team.id), hs, as,
       w: winner ? String(winner.team.id) : null, st,
+      ...(isOT ? { ot: 1 } : {}),
     };
   } catch { return null; }
 }
@@ -298,15 +301,15 @@ function teamWindowStats(league, teamId, tf, n) {
     const pool = gamesInWindow(ds, tf, n);
     games = pool.filter((g) => g.h === teamId || g.a === teamId);
   }
-  let w = 0, l = 0, d = 0, pf = 0, pa = 0;
+  let w = 0, l = 0, d = 0, otl = 0, pf = 0, pa = 0;
   for (const g of games) {
     const mine = g.h === teamId ? g.hs : g.as;
     pf += mine; pa += g.h === teamId ? g.as : g.hs;
     if (g.w === teamId) w++;
     else if (g.w === null || g.w === undefined) d++;
-    else l++;
+    else { l++; if (g.ot) otl++; }
   }
-  return { gp: games.length, w, l, d, pf, pa, games };
+  return { gp: games.length, w, l, d, otl, pf, pa, games };
 }
 
 function streakFor(league, teamId, stats) {
@@ -336,14 +339,14 @@ function computeRegion(region, tf, n) {
   const teams = resolveRegionTeams(region).map((t) => ({ ...t, stats: teamWindowStats(t.league, t.id, tf, n) }));
   const active = teams.filter((t) => t.stats && t.stats.gp > 0);
   if (!active.length) {
-    return { region, teams, active: [], gp: 0, w: 0, l: 0, d: 0, winpct: null, wins: 0, wwins: 0, wwinspct: null, index: null, color: null };
+    return { region, teams, active: [], gp: 0, w: 0, l: 0, d: 0, otl: 0, winpct: null, wins: 0, wwins: 0, wwinspct: null, index: null, color: null };
   }
-  let gp = 0, w = 0, l = 0, d = 0, margin = 0, wwins = 0, wgp = 0;
+  let gp = 0, w = 0, l = 0, d = 0, otl = 0, margin = 0, wwins = 0, wgp = 0;
   const avgCache = {};
   for (const t of active) {
     const s = t.stats;
     const weight = WINS_REF / (SEASON_GAMES[t.league] ?? WINS_REF);
-    gp += s.gp; w += s.w; l += s.l; d += s.d;
+    gp += s.gp; w += s.w; l += s.l; d += s.d; otl += s.otl ?? 0;
     wwins += s.w * weight;
     wgp += s.gp * weight;
     if (s.games.length) {
@@ -356,7 +359,7 @@ function computeRegion(region, tf, n) {
     }
   }
   return {
-    region, teams, active, gp, w, l, d,
+    region, teams, active, gp, w, l, d, otl,
     winpct: (w + 0.5 * d) / gp,
     wins: w,
     wwins,
@@ -435,6 +438,17 @@ function fmtMetric(r) {
 function fmtRecord(r) {
   let s = `${r.w}–${r.l}`;
   if (r.d > 0) s += `–${r.d}`;
+  if (r.otl > 0) s += ` (${r.otl} OT)`;
+  return s;
+}
+
+/** Per-team record string: soccer-style W–L–D or NHL-style W–OTL... i.e. W–L(reg)–OTL. */
+function fmtTeamRecord(stats) {
+  const otl = stats.otl ?? 0;
+  const regL = stats.l - otl;
+  if (otl > 0) return `${stats.w}–${regL}–${otl} OT`;
+  let s = `${stats.w}–${regL}`;
+  if (stats.d > 0) s += `–${stats.d}`;
   return s;
 }
 
@@ -678,7 +692,7 @@ function showPopup(regionId, ev) {
       row.appendChild(el("span", "mp-name", t.team?.short ?? t.team?.name ?? t.id));
       if (t.stats && t.stats.gp > 0) {
         const wpct = Math.round(((t.stats.w + 0.5 * t.stats.d) / t.stats.gp) * 100);
-        row.appendChild(el("span", "mp-rec", `${t.stats.w}–${t.stats.l}${t.stats.d ? `–${t.stats.d}` : ""} · ${wpct}%`));
+        row.appendChild(el("span", "mp-rec", `${fmtTeamRecord(t.stats)} · ${wpct}%`));
       } else {
         row.appendChild(el("span", "mp-rec dim", "no games"));
       }
@@ -1038,7 +1052,7 @@ function renderRankings({ ranked, idle }) {
       if (t.stats && t.stats.gp > 0) {
         const wpct = ((t.stats.w + 0.5 * t.stats.d) / t.stats.gp) * 100;
         stats.append(
-          el("b", null, `${t.stats.w}–${t.stats.l}${t.stats.d ? `–${t.stats.d}` : ""}`),
+          el("b", null, fmtTeamRecord(t.stats)),
           document.createTextNode(` · ${wpct.toFixed(0)}% · ${t.stats.gp} GP`)
         );
       } else {
