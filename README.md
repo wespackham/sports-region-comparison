@@ -4,62 +4,102 @@ Compare pro sports **regions** — cities, metros, states — across the NFL, NB
 MLB, MLS and WNBA over any time frame. Example: **Charlotte** (Panthers, Hornets,
 Charlotte FC) vs **Atlanta** (Falcons, Hawks, Braves, Dream, Atlanta United).
 
-**Metrics**
-- **Win %** — draws count as half a win; regions are weighted by games played so a
-  region with two active teams isn't diluted by an idle one.
-- **Total wins** — raw sum of wins across every team in the region.
-- **Weighted wins** — raw wins scaled by season length, so scarce wins count more:
-  an NFL win (out of 17) is worth ~4.8× an NBA win (out of 82), an MLB win (out of
-  162) ~0.5×. The fairest cross-sport "who's winning more" total.
-- **Weighted %** — weighted wins ÷ weighted games played: the same scarcity
-  weighting, normalized so a 12-team region doesn't beat a 2-team region just by
-  having more teams.
-- **Index** — average scoring margin expressed as a % of the league's average game
-  total, so NFL and NHL margins are comparable. A region averaging +8.4 wins its
-  games by 8.4% more than the average game of its leagues.
+Live at **https://sports.p4ck.org** (Cloudflare Pages, auto-deploys on every push to `main`).
 
-**Timeframes** — last week, 2 weeks, month, 3 months, any single month (pick
-"December" from the dropdown), season to date, or the last N games per team (N is
-adjustable; "last 3 games" means something different in the NFL than in the NBA,
-and the site handles that per-sport).
+## Features
 
-**Grouping** — *City / metro* mode uses hand-curated metro regions (The Carolinas
-vs Atlanta); *Whole state* mode lumps every franchise in a state together
-(California's 21 teams vs Texas's 13). The map is clickable in both modes — dots
-are sized by the current metric.
+- **Grouping modes** — *City / metro* (hand-curated preset regions + custom builder)
+  or *Whole state* (every franchise in a state lumped together; California's 21 teams
+  vs Texas's 13).
+- **Timeframes** — 1 week / 2 weeks / 1 month / 3 months / any calendar month
+  ("By month" dropdown) / season to date / last N games per team (N = 1–25; N is
+  interpreted per-sport, so "last 3 games" spans a month in the NFL and 3 days in the NBA).
+- **Metrics** (six, all ranked best→worst):
+  - **Win %** — draws count as half a win; regions weighted by games played.
+  - **Wins** — raw total.
+  - **Weighted** — wins scaled by season length: NFL win (of 17) = ~4.8× an NBA win
+    (of 82); MLB (of 162) ≈ 0.5×. Grows with team count.
+  - **Weighted %** — weighted wins ÷ weighted games played; team-count-neutral.
+  - **Streak** — combined momentum: each team's current win streak (+) / loss streak (−),
+    summed across the region.
+  - **Index** — avg scoring margin as % of the league's avg game total, so NFL and NHL
+    margins are comparable.
+- **Map** — real US geography (pre-projected us-atlas), clickable in both modes:
+  - *City mode*: Voronoi territory cells (broadcast-map style), selected regions get
+    team-logo clusters + labels when ≤ 6 regions are selected; above that the map
+    auto-simplifies to metric-sized dots and the logos/details move to the hover popup.
+  - *State mode*: rank-colored states (choropleth).
+  - **Color key: blue = best, red = worst**, everywhere (map + rank cards).
+  - Hover popup follows the cursor with per-team records, win %, streak badges.
+- **Record conventions** — NHL shows W–L–OTL (OT/SO losses are a separate column;
+  OTL counts as a loss for win %). All other leagues count OT games as plain W/L.
+  Soccer draws count as half a win in win %.
+- **Data freshness** — daily GitHub Action commits a snapshot (12:00 UTC) + a silent
+  client-side live refresh of the last 4 days from ESPN on page load (↻ button to redo).
 
 ## How it works
 
-- Static site (vanilla HTML/CSS/JS, no build step, no runtime dependencies) on **GitHub Pages**.
-- `scripts/fetch-data.mjs` pulls completed games from ESPN's public scoreboard API
-  and writes compact JSON per league into `data/`.
-- `scripts/build-map.mjs` pre-projects US state geometry (us-atlas) into
-  `assets/us-map.json` so the browser needs no mapping library.
-- A scheduled GitHub Action runs the fetcher **daily at 12:00 UTC** and commits
-  refreshed data. Manual runs (including full rebuilds) via the Actions tab.
-- The site additionally does a **live client-side refresh** of the last few days
-  from ESPN on page load and via the ↻ button, layered on top of the snapshot.
+```
+ESPN public API ──(daily GitHub Action, scripts/fetch-data.mjs)──▶ data/*.json (committed)
+                                                                       │
+GitHub push ──▶ Cloudflare Pages auto-deploy ◀── site reads ────────────┘
+                                    + browser-side live refresh from ESPN
+```
+
+- **Static site** — vanilla HTML/CSS/JS, no build step, no runtime dependencies.
+  `assets/vendor/d3-delaunay.min.js` is the only vendored lib (Voronoi cells).
+- `scripts/fetch-data.mjs` — pulls completed games from ESPN's public (unofficial)
+  scoreboard API day-by-day and writes compact JSON per league into `data/`.
+  Supports `--full` (rebuild from season start), `--days N`, `--only league1,league2`.
+- `scripts/build-map.mjs` — pre-projects US state geometry + computes region anchors
+  into `assets/us-map.json` so the browser needs no mapping library. Only rerun if
+  presets/anchors change.
+- `.github/workflows/update-data.yml` — daily cron, commits refreshed data; the push
+  triggers Cloudflare Pages automatically. ~35 builds/month on the free tier (limit 500).
 
 ## Local development
 
 ```bash
-npm install                    # dev-only deps for the map build step
+npm install                       # dev-only deps (d3-geo, topojson-client) for the map build
 
-# rebuild all league data from the start of each league's current season
-node scripts/fetch-data.mjs --full
+node scripts/fetch-data.mjs --full   # rebuild all leagues from season start
+node scripts/fetch-data.mjs          # incremental (recent days, merged)
+node scripts/fetch-data.mjs --only nhl --full
+node scripts/build-map.mjs           # only if presets/anchors changed
 
-# incremental update (default; fetches only recent days and merges)
-node scripts/fetch-data.mjs
-
-# rebuild the map asset (only needed if presets/anchors change)
-node scripts/build-map.mjs
-
-# serve the site
-python3 -m http.server 8080
-# → http://localhost:8080
+python3 -m http.server 8080          # serve → http://localhost:8080
 ```
+
+## ESPN API notes (learned the hard way)
+
+- Base: `https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/...`
+  Paths: `football/nfl`, `basketball/nba`, `basketball/wnba`, `baseball/mlb`,
+  `hockey/nhl`, `soccer/usa.1`. CORS is open (`access-control-allow-origin: *`).
+- **Date ranges are broken** (`dates=YYYYMMDD-YYYYMMDD` returns 0 events) — fetch
+  per-day and merge by event id.
+- `status.type.completed` gates finals only; `season.type == 1` = preseason (filtered out).
+- `status.type.shortDetail` carries `Final/OT` / `Final/SO` → the NHL OTL signal.
+- `winner` flag on competitors: absent/false on both sides ⇒ draw (soccer, NFL/MLB ties).
+- Team abbreviations are league-specific and quirky: NBA `NY`(Knicks) `GS`(Warriors)
+  `UTAH`(Jazz) `NO`(Pelicans); NHL `NJ` `UTAH`(Mammoth); MLB `CHW`(White Sox)
+  `LAA`(Angels); WNBA `GS`. Always verify against live data.
+- The `teams` endpoint includes logos (`team.logos[0].href`, ESPN CDN).
+
+## Gotchas / design decisions
+
+- NHL/NBA season start = **Sept 1** (not Oct 1) to catch early/Global-Series openers;
+  MLB = Mar 1, WNBA = May 1, MLS = Feb 1, NFL = Sept 1. Preseason is filtered anyway.
+- Season-start logic lives in `LEAGUES` in `scripts/fetch-data.mjs`.
+- Region IDs: city presets use slugs (`atlanta`), state regions use `st:XX`; the map
+  asset keys anchors by those IDs — **if you add/rename a preset region, rerun
+  `build-map.mjs`** or the new region won't appear on the map (site degrades gracefully).
+- Selections/settings persist in localStorage (`region-faceoff`), per grouping mode.
+- The `CNAME` file in the repo is inert (Cloudflare serves the domain; GitHub Pages
+  still mirrors at wespackham.github.io/sports-region-comparison).
 
 ## Deployment
 
-Hosted at **https://sports.p4ck.org** via GitHub Pages (custom domain, see `CNAME`).
-DNS: `CNAME sports.p4ck.org → wespackham.github.io`.
+- **Cloudflare Pages** — Git integration, framework none, build command empty,
+  output dir `/`. Custom domain `sports.p4ck.org` auto-configured (DNS + SSL) since
+  the domain's nameservers are on Cloudflare.
+- GitHub repo: `wespackham/sports-region-comparison`.
