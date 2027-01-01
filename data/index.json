@@ -1,44 +1,44 @@
 {
-  "generated": "2026-12-31T19:43:34.948Z",
+  "generated": "2027-01-01T19:41:59.071Z",
   "leagues": {
     "nfl": {
       "league": "nfl",
-      "updated": "2026-12-31T19:43:35.515Z",
+      "updated": "2027-01-01T19:41:59.852Z",
       "seasonStart": "2026-09-01",
-      "games": 240,
+      "games": 241,
       "teams": 32
     },
     "mls": {
       "league": "mls",
-      "updated": "2026-12-31T19:43:44.945Z",
+      "updated": "2027-01-01T19:42:11.291Z",
       "seasonStart": "2026-02-01",
       "games": 539,
       "teams": 30
     },
     "nba": {
       "league": "nba",
-      "updated": "2026-12-31T19:43:35.883Z",
+      "updated": "2027-01-01T19:42:00.207Z",
       "seasonStart": "2026-09-01",
-      "games": 497,
+      "games": 506,
       "teams": 30
     },
     "nhl": {
       "league": "nhl",
-      "updated": "2026-12-31T19:43:36.276Z",
+      "updated": "2027-01-01T19:42:00.672Z",
       "seasonStart": "2026-09-01",
-      "games": 641,
+      "games": 649,
       "teams": 32
     },
     "mlb": {
       "league": "mlb",
-      "updated": "2026-12-31T19:43:40.463Z",
+      "updated": "2027-01-01T19:42:05.412Z",
       "seasonStart": "2026-03-01",
       "games": 2470,
       "teams": 30
     },
     "wnba": {
       "league": "wnba",
-      "updated": "2026-12-31T19:43:43.939Z",
+      "updated": "2027-01-01T19:42:10.246Z",
       "seasonStart": "2026-05-01",
       "games": 355,
       "teams": 15
